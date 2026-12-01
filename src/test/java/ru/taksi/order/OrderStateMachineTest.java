@@ -26,17 +26,20 @@ import static ru.taksi.order.OrderStatus.SEARCHING;
  */
 class OrderStateMachineTest {
 
-    private static final Map<OrderAction, Set<OrderStatus>> EXPECTED_FROM = Map.of(
-            OrderAction.CREATE, EnumSet.noneOf(OrderStatus.class),
-            OrderAction.ASSIGN, EnumSet.of(SEARCHING),
-            OrderAction.ACCEPT, EnumSet.of(DRIVER_ASSIGNED),
-            OrderAction.DECLINE, EnumSet.of(DRIVER_ASSIGNED),
-            OrderAction.ARRIVE, EnumSet.of(DRIVER_EN_ROUTE),
-            OrderAction.START, EnumSet.of(DRIVER_ARRIVED),
-            OrderAction.COMPLETE, EnumSet.of(IN_PROGRESS),
-            OrderAction.OFFER_TIMEOUT, EnumSet.of(DRIVER_ASSIGNED),
-            OrderAction.DRIVER_CANCEL, EnumSet.of(DRIVER_EN_ROUTE, DRIVER_ARRIVED),
-            OrderAction.PASSENGER_CANCEL, EnumSet.of(SEARCHING, DRIVER_ASSIGNED, DRIVER_EN_ROUTE, DRIVER_ARRIVED));
+    private static final Map<OrderAction, Set<OrderStatus>> EXPECTED_FROM = Map.ofEntries(
+            Map.entry(OrderAction.CREATE, EnumSet.noneOf(OrderStatus.class)),
+            Map.entry(OrderAction.ASSIGN, EnumSet.of(SEARCHING)),
+            Map.entry(OrderAction.ACCEPT, EnumSet.of(DRIVER_ASSIGNED)),
+            Map.entry(OrderAction.DECLINE, EnumSet.of(DRIVER_ASSIGNED)),
+            Map.entry(OrderAction.ARRIVE, EnumSet.of(DRIVER_EN_ROUTE)),
+            Map.entry(OrderAction.START, EnumSet.of(DRIVER_ARRIVED)),
+            Map.entry(OrderAction.COMPLETE, EnumSet.of(IN_PROGRESS)),
+            Map.entry(OrderAction.OFFER_TIMEOUT, EnumSet.of(DRIVER_ASSIGNED)),
+            Map.entry(OrderAction.DRIVER_CANCEL, EnumSet.of(DRIVER_EN_ROUTE, DRIVER_ARRIVED)),
+            Map.entry(OrderAction.PASSENGER_CANCEL,
+                    EnumSet.of(SEARCHING, DRIVER_ASSIGNED, DRIVER_EN_ROUTE, DRIVER_ARRIVED)),
+            // автоотмена «водитель не найден» — только из поиска, никогда при назначенном водителе
+            Map.entry(OrderAction.SEARCH_TIMEOUT, EnumSet.of(SEARCHING)));
 
     @ParameterizedTest
     @EnumSource(OrderAction.class)
@@ -85,6 +88,20 @@ class OrderStateMachineTest {
         assertThat(order.getStatus()).isEqualTo(CANCELLED);
         assertThat(order.getCancelledAt()).isEqualTo(at);
         assertThat(order.getCancelledBy()).isEqualTo("PASSENGER");
+    }
+
+    /** Риск: автоотмена не заполняет cancelled_at/by — CHECK ride_order_cancelled_at отклонит запись. */
+    @Test
+    void searchTimeoutIsSystemCancel() {
+        RideOrder order = new RideOrder(UUID.randomUUID(), 1L, null, "k", Instant.EPOCH);
+        Instant at = Instant.parse("2026-12-01T10:00:00Z");
+        order.apply(OrderAction.SEARCH_TIMEOUT, null, at);
+
+        assertThat(OrderAction.SEARCH_TIMEOUT.actor()).isEqualTo(OrderAction.Actor.SYSTEM);
+        assertThat(OrderAction.SEARCH_TIMEOUT.isRepeatSafe()).isFalse();
+        assertThat(order.getStatus()).isEqualTo(CANCELLED);
+        assertThat(order.getCancelledAt()).isEqualTo(at);
+        assertThat(order.getCancelledBy()).isEqualTo("SYSTEM");
     }
 
     @Test

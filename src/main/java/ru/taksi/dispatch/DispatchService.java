@@ -39,6 +39,8 @@ import java.util.UUID;
  *   <li>Для каждой группы «город + тариф» — матрица времени подачи и венгерский алгоритм.</li>
  *   <li>Каждая пара назначается отдельной транзакцией через {@link OrderService#assignDriver}, которая
  *       под блокировками перепроверяет статусы. Если снимок устарел (отмена, офлайн) — пара пропускается.</li>
+ *   <li>Заказы, которые так и не нашли водителя за search-timeout, отменяются системой
+ *       ({@link OrderService#expireSearch}) — после подбора, чтобы у них был последний шанс.</li>
  * </ol>
  */
 @Service
@@ -94,13 +96,30 @@ public class DispatchService {
             reports.add(report);
         }
 
+        // после подбора: заказ на пороге таймаута получает последний шанс в этом раунде
+        int cancelled = expireSearches(now);
+
         int assigned = reports.stream().mapToInt(r -> r.assignments().size()).sum();
         int conflicts = reports.stream().mapToInt(GroupReport::conflicts).sum();
-        if (assigned > 0 || expired > 0 || conflicts > 0) {
-            log.info("Раунд подбора: заказов {}, водителей {}, назначено {}, конфликтов {}, просрочено предложений {}",
-                    batch.size(), driversConsidered, assigned, conflicts, expired);
+        if (assigned > 0 || expired > 0 || conflicts > 0 || cancelled > 0) {
+            log.info("Раунд подбора: заказов {}, водителей {}, назначено {}, конфликтов {}, просрочено предложений {}, "
+                            + "отменено «водитель не найден» {}",
+                    batch.size(), driversConsidered, assigned, conflicts, expired, cancelled);
         }
-        return new DispatchReport(now, expired, batch.size(), driversConsidered, assigned, conflicts, reports);
+        return new DispatchReport(now, expired, batch.size(), driversConsidered, assigned, conflicts, cancelled,
+                reports);
+    }
+
+    private int expireSearches(Instant now) {
+        Instant before = now.minus(props.searchTimeout());
+        List<UUID> ids = readTx.execute(s -> orders.findExpiredSearchIds(before, PageRequest.of(0, MAX_EXPIRED_PER_ROUND)));
+        int cancelled = 0;
+        for (UUID id : ids) {
+            if (orderService.expireSearch(id, before)) {
+                cancelled++;
+            }
+        }
+        return cancelled;
     }
 
     private int expireOffers(Instant now) {
@@ -212,7 +231,8 @@ public class DispatchService {
                               int optimalMatches, int greedyMatches, int conflicts) {
     }
 
+    /** @param ordersCancelled заказы, отменённые системой: водитель не найден за search-timeout */
     public record DispatchReport(Instant startedAt, int offersExpired, int ordersConsidered, int driversConsidered,
-                                 int assigned, int conflicts, List<GroupReport> groups) {
+                                 int assigned, int conflicts, int ordersCancelled, List<GroupReport> groups) {
     }
 }

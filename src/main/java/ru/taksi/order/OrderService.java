@@ -249,6 +249,24 @@ public class OrderService {
         return true;
     }
 
+    /**
+     * Водитель не найден: заказ непрерывно в поиске с момента раньше searchingBefore. updated_at в SEARCHING —
+     * момент последнего входа в поиск (создание, отказ, таймаут предложения), поэтому возврат в поиск
+     * открывает новое окно. Под блокировкой перепроверяем: если заказ успели назначить или отменить — не трогаем.
+     *
+     * @return true, если заказ отменён системой
+     */
+    @Transactional
+    public boolean expireSearch(UUID orderId, Instant searchingBefore) {
+        RideOrder order = orders.findForUpdate(orderId).orElse(null);
+        if (order == null || order.getStatus() != OrderStatus.SEARCHING
+                || !order.getUpdatedAt().isBefore(searchingBefore)) {
+            return false;
+        }
+        transition(order, OrderAction.SEARCH_TIMEOUT, null);
+        return true;
+    }
+
     // ---------------------------------------------------------------- общее
 
     /**
@@ -277,6 +295,9 @@ public class OrderService {
                 if (current != null) {
                     current.markFree();
                 }
+            }
+            case SEARCH_TIMEOUT -> {
+                // в SEARCHING водителя нет (CHECK ride_order_searching_no_driver) — освобождать некого
             }
             default -> {
                 // ACCEPT, ARRIVE, START: водитель остаётся BUSY

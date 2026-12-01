@@ -48,6 +48,7 @@ taksi:
     max-drivers-per-group: 200
     max-pickup-km: 10        # дальше — пара запрещена
     offer-timeout: 60s       # водитель не принял предложение → заказ снова в поиске
+    search-timeout: 5m       # водитель не найден за 5 мин непрерывного поиска → система отменяет заказ
 
 springdoc:
   swagger-ui:

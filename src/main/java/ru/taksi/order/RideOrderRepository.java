@@ -62,4 +62,12 @@ public interface RideOrderRepository extends JpaRepository<RideOrder, UUID> {
             order by o.updatedAt
             """)
     java.util.List<UUID> findExpiredOfferIds(@Param("before") java.time.Instant before, Pageable pageable);
+
+    /** Заказы в поиске дольше таймаута (updated_at в SEARCHING — момент последнего входа в поиск). */
+    @Query("""
+            select o.id from RideOrder o
+            where o.status = ru.taksi.order.OrderStatus.SEARCHING and o.updatedAt < :before
+            order by o.updatedAt
+            """)
+    java.util.List<UUID> findExpiredSearchIds(@Param("before") java.time.Instant before, Pageable pageable);
 }

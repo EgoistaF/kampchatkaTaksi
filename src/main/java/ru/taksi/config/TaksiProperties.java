@@ -59,7 +59,8 @@ public record TaksiProperties(
             @Min(1) int maxOrdersPerRound,
             @Min(1) int maxDriversPerGroup,
             @Positive double maxPickupKm,
-            @NotNull Duration offerTimeout
+            @NotNull Duration offerTimeout,
+            @NotNull Duration searchTimeout
     ) {
     }
 }

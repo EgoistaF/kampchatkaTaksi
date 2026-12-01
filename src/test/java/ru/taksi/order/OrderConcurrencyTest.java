@@ -170,6 +170,61 @@ class OrderConcurrencyTest {
                 Long.class, driver)).isEqualTo(1);
     }
 
+    /** Граница автоотмены «в будущем»: любой заказ в поиске считается просроченным. */
+    private static final Instant FAR_FUTURE = Instant.parse("2100-01-01T00:00:00Z");
+
+    /**
+     * Диспетчер назначает водителя ровно в момент автоотмены. Выигрывает один, итог согласован:
+     * либо DRIVER_ASSIGNED и водитель BUSY, либо CANCELLED/SYSTEM и водитель FREE.
+     */
+    @RepeatedTest(5)
+    void assignVersusSearchTimeoutIsSerialized() throws Exception {
+        UUID order = orders.createOrder(passenger, "k", insertQuote()).order().id();
+
+        List<Object> results = race(List.of(
+                () -> orders.assignDriver(order, driver),
+                () -> orders.expireSearch(order, FAR_FUTURE)));
+
+        boolean assigned = results.get(0) instanceof OrderDtos.OrderResponse;
+        boolean cancelled = Boolean.TRUE.equals(results.get(1));
+        assertThat(assigned ^ cancelled).as("ровно один исход: %s", results).isTrue();
+        if (!assigned) {
+            assertThat(results.get(0)).isInstanceOf(DomainException.class);
+        }
+        String orderStatus = jdbc.queryForObject("SELECT status FROM ride_order WHERE id = ?", String.class, order);
+        String driverStatus = jdbc.queryForObject("SELECT status FROM driver WHERE id = ?", String.class, driver);
+        if (assigned) {
+            assertThat(orderStatus).isEqualTo("DRIVER_ASSIGNED");
+            assertThat(driverStatus).isEqualTo("BUSY");
+        } else {
+            assertThat(orderStatus).isEqualTo("CANCELLED");
+            assertThat(driverStatus).isEqualTo("FREE");
+        }
+    }
+
+    /**
+     * Пассажир отменяет в момент автоотмены: заказ отменён ровно один раз (одно событие отмены),
+     * пассажир получает 200 в любом случае, cancelled_by соответствует победителю.
+     */
+    @RepeatedTest(5)
+    void passengerCancelVersusSearchTimeoutIsSerialized() throws Exception {
+        UUID order = orders.createOrder(passenger, "k", insertQuote()).order().id();
+
+        List<Object> results = race(List.of(
+                () -> orders.cancelByPassenger(passenger, order),
+                () -> orders.expireSearch(order, FAR_FUTURE)));
+
+        assertThat(results.get(0)).isInstanceOf(OrderDtos.OrderResponse.class);
+        boolean systemWon = Boolean.TRUE.equals(results.get(1));
+        assertThat(jdbc.queryForObject("SELECT status FROM ride_order WHERE id = ?", String.class, order))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT cancelled_by FROM ride_order WHERE id = ?", String.class, order))
+                .isEqualTo(systemWon ? "SYSTEM" : "PASSENGER");
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM order_event WHERE order_id = ? AND to_status = 'CANCELLED'", Long.class, order))
+                .isEqualTo(1);
+    }
+
     /** Водитель уходит офлайн в момент назначения: либо он получил заказ (и остался BUSY), либо ушёл, а заказ ищет дальше. */
     @RepeatedTest(5)
     void offlineVersusAssignIsSerialized(@Autowired ru.taksi.driver.DriverService driverService) throws Exception {

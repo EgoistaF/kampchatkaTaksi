@@ -13,12 +13,14 @@ import org.springframework.test.web.servlet.MockMvc;
 import ru.taksi.dispatch.DispatchService.DispatchReport;
 import ru.taksi.dispatch.DispatchService.GroupReport;
 import ru.taksi.order.OrderAction;
+import ru.taksi.order.OrderDtos;
 import ru.taksi.order.OrderService;
 import ru.taksi.support.MutableClock;
 import ru.taksi.support.TestClockConfig;
 import ru.taksi.support.TestDb;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -228,6 +230,115 @@ class DispatchIntegrationTest {
         assertThat(orderStatus(o)).isEqualTo("DRIVER_EN_ROUTE");
     }
 
+    // ---------------------------------------------------------------- автоотмена «водитель не найден»
+
+    /** taksi.dispatch.search-timeout из application.yml. */
+    private static final Duration SEARCH_TIMEOUT = Duration.ofMinutes(5);
+
+    private List<String> eventActions(UUID order) {
+        return jdbc.queryForList("SELECT action FROM order_event WHERE order_id = ? ORDER BY id", String.class, order);
+    }
+
+    /** Риск: заказ без водителей вечно висит в поиске и занимает активный слот пассажира. */
+    @Test
+    void orderWithoutDriversIsCancelledBySystemAfterSearchTimeout() {
+        UUID o = order(1);
+        clock.advance(SEARCH_TIMEOUT.plusSeconds(1));
+
+        DispatchReport report = dispatch.runRound();
+
+        assertThat(report.ordersCancelled()).isEqualTo(1);
+        assertThat(orderStatus(o)).isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT cancelled_by FROM ride_order WHERE id = ?", String.class, o))
+                .isEqualTo("SYSTEM");
+        assertThat(eventActions(o)).containsExactly("CREATE", "SEARCH_TIMEOUT");
+
+        assertThat(dispatch.runRound().ordersCancelled()).as("повторный раунд").isZero();
+        assertThat(eventActions(o)).containsExactly("CREATE", "SEARCH_TIMEOUT");
+    }
+
+    /** Риск: off-by-one — заказ, ищущий ровно search-timeout, отменяется раньше срока. */
+    @Test
+    void orderIsNotCancelledExactlyAtSearchTimeout() {
+        UUID o = order(1);
+        clock.advance(SEARCH_TIMEOUT);
+
+        dispatch.runRound();
+
+        assertThat(orderStatus(o)).isEqualTo("SEARCHING");
+    }
+
+    /**
+     * Риск: окно считается от создания заказа, и заказ, вернувшийся в поиск после отказа водителя,
+     * отменяется сразу, без второго шанса. Окно должно начинаться заново с последнего входа в SEARCHING.
+     */
+    @Test
+    void searchWindowRestartsWhenOrderReturnsToSearch() {
+        driver(0);
+        UUID o = order(1);                                   // поиск с t = 1 с
+        clock.advance(Duration.ofMinutes(4));
+        dispatch.runRound();
+        assertThat(orderStatus(o)).isEqualTo("DRIVER_ASSIGNED");
+
+        clock.advance(Duration.ofSeconds(61));               // водитель молчит → снова поиск с t = 5 мин 2 с
+        dispatch.runRound();
+        assertThat(orderStatus(o)).isEqualTo("SEARCHING");
+
+        clock.advance(Duration.ofMinutes(4));                // с создания 9 мин, в текущем поиске 4 мин
+        dispatch.runRound();
+        assertThat(orderStatus(o)).isEqualTo("SEARCHING");
+
+        clock.advance(Duration.ofMinutes(1).plusSeconds(1)); // в текущем поиске 5 мин 1 с
+        dispatch.runRound();
+        assertThat(orderStatus(o)).isEqualTo("CANCELLED");
+        assertThat(eventActions(o)).containsExactly("CREATE", "ASSIGN", "OFFER_TIMEOUT", "SEARCH_TIMEOUT");
+    }
+
+    /** Риск: отмена выполняется до подбора, и заказ теряет последний шанс, хотя водитель уже появился. */
+    @Test
+    void driverFoundInLastRoundWinsOverSearchTimeout() {
+        UUID o = order(1);
+        clock.advance(SEARCH_TIMEOUT.plusSeconds(1));
+        long d1 = driver(0);
+
+        dispatch.runRound();
+
+        assertThat(orderStatus(o)).isEqualTo("DRIVER_ASSIGNED");
+        assertThat(assignedDriver(o)).isEqualTo(d1);
+    }
+
+    /** Риск: автоотмена задевает заказ, у которого уже есть водитель. */
+    @Test
+    void ordersWithDriverAreNeverAutoCancelled() {
+        long d1 = driver(0);
+        UUID o = order(1);
+        dispatch.runRound();
+        orders.driverAction(d1, o, OrderAction.ACCEPT);
+        clock.advance(SEARCH_TIMEOUT.multipliedBy(2));
+
+        dispatch.runRound();
+
+        assertThat(orderStatus(o)).isEqualTo("DRIVER_EN_ROUTE");
+    }
+
+    /** Риск: после автоотмены активный слот пассажира (частичный UNIQUE-индекс) не освобождается. */
+    @Test
+    void passengerCanOrderAgainAfterAutoCancel() {
+        clock.advance(Duration.ofSeconds(1));
+        long passenger = TestDb.insertPassenger(jdbc, "+996555900099");
+        UUID firstQuote = TestDb.insertQuote(jdbc, "BISHKEK", "ECONOM", LAT, LON0, clock.instant());
+        UUID first = orders.createOrder(passenger, "first", firstQuote).order().id();
+        clock.advance(SEARCH_TIMEOUT.plusSeconds(1));
+        dispatch.runRound();
+        assertThat(orderStatus(first)).isEqualTo("CANCELLED");
+
+        UUID secondQuote = TestDb.insertQuote(jdbc, "BISHKEK", "ECONOM", LAT, LON0, clock.instant());
+        OrderDtos.CreateResult second = orders.createOrder(passenger, "second", secondQuote);
+
+        assertThat(second.created()).isTrue();
+        assertThat(orderStatus(second.order().id())).isEqualTo("SEARCHING");
+    }
+
     @Test
     void emptyRoundIsHarmless() {
         DispatchReport report = dispatch.runRound();
@@ -247,6 +358,7 @@ class DispatchIntegrationTest {
         mvc.perform(post("/api/v1/dispatch/run"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.assigned").value(1))
+                .andExpect(jsonPath("$.ordersCancelled").value(0))
                 .andExpect(jsonPath("$.groups[0].city").value("BISHKEK"))
                 .andExpect(jsonPath("$.groups[0].assignments[0].pickupMin").isNumber());
     }

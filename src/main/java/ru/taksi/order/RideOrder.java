@@ -102,6 +102,10 @@ public class RideOrder {
                 cancelledAt = now;
                 cancelledBy = "PASSENGER";
             }
+            case SEARCH_TIMEOUT -> {
+                cancelledAt = now;
+                cancelledBy = "SYSTEM";
+            }
             default -> {
                 // остальные переходы меняют только статус
             }

@@ -29,7 +29,9 @@ public enum OrderAction {
     DRIVER_CANCEL(Actor.DRIVER, EnumSet.of(DRIVER_EN_ROUTE, DRIVER_ARRIVED), SEARCHING),
     /** Пассажир может отменить до начала поездки. */
     PASSENGER_CANCEL(Actor.PASSENGER,
-            EnumSet.of(SEARCHING, DRIVER_ASSIGNED, DRIVER_EN_ROUTE, DRIVER_ARRIVED), CANCELLED);
+            EnumSet.of(SEARCHING, DRIVER_ASSIGNED, DRIVER_EN_ROUTE, DRIVER_ARRIVED), CANCELLED),
+    /** Водитель не найден за taksi.dispatch.search-timeout — система отменяет заказ (у заказа нет водителя). */
+    SEARCH_TIMEOUT(Actor.SYSTEM, EnumSet.of(SEARCHING), CANCELLED);
 
     public enum Actor { PASSENGER, DRIVER, SYSTEM }
 
