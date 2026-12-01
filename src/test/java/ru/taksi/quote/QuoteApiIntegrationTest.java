@@ -123,17 +123,117 @@ class QuoteApiIntegrationTest {
         assertThat(saved).isEqualTo(1);
     }
 
-    /** Риск: спрос не растёт с числом пинов. 3 пина / 1 машина → r = 3 → k = 1,80. */
+    /** Риск: спрос не растёт с числом пинов. 3 клиента → 3 пина / 1 машина → r = 3 → k = 1,80. */
     @Test
     void surgeGrowsWithPinsInZone() throws Exception {
         freeDriver("ECONOM", 55.7560, 37.6170);
 
-        createQuote(ROUTE_ECONOM);
-        createQuote(ROUTE_ECONOM);
-        JsonNode third = createQuote(ROUTE_ECONOM);
+        createQuoteFrom("10.0.0.1", ROUTE_ECONOM);
+        createQuoteFrom("10.0.0.2", ROUTE_ECONOM);
+        JsonNode third = createQuoteFrom("10.0.0.3", ROUTE_ECONOM);
 
         assertThat(third.get("surge").get("pins").asLong()).isEqualTo(3);
         assertThat(third.get("surge").get("k").decimalValue()).isEqualByComparingTo("1.80");
+    }
+
+    // ---------------------------------------------------------------- защита k от накрутки
+
+    private JsonNode createQuoteFrom(String clientIp, String body) throws Exception {
+        String response = mvc.perform(post("/api/v1/quotes").contentType(MediaType.APPLICATION_JSON).content(body)
+                        .with(r -> {
+                            r.setRemoteAddr(clientIp);
+                            return r;
+                        }))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return json.readTree(response);
+    }
+
+    /** Маршрут ECONOM по Москве с точкой А, сдвинутой на cellsNorth ячеек (0,01°) к северу. */
+    private static String routeShiftedNorth(int cellsNorth) {
+        return """
+                {"from":{"lat":%s,"lon":37.6173},"to":{"lat":55.7299,"lon":37.6036},"tariff":"ECONOM"}"""
+                .formatted(55.7558 + cellsNorth * 0.01);
+    }
+
+    /** Риск (основной): один клиент многократным запросом цены поднимает k до максимума. */
+    @Test
+    void repeatedQuotesFromSameClientAddOnePin() throws Exception {
+        freeDriver("ECONOM", 55.7560, 37.6170);
+
+        JsonNode last = null;
+        for (int i = 0; i < 10; i++) {
+            last = createQuoteFrom("10.0.0.1", ROUTE_ECONOM);
+        }
+
+        assertThat(pinCount()).isEqualTo(1);
+        assertThat(last.get("surge").get("pins").asLong()).isEqualTo(1);
+        assertThat(last.get("surge").get("k").decimalValue()).isEqualByComparingTo("1.00");   // r = 1 / 1
+    }
+
+    /** Риск: клиент «заблокирован» навсегда — после окна pin-window его спрос снова учитывается. */
+    @Test
+    void sameClientAddsPinAgainAfterWindow() throws Exception {
+        createQuoteFrom("10.0.0.1", ROUTE_ECONOM);
+        clock.advance(Duration.ofMinutes(10).plusSeconds(1));
+
+        createQuoteFrom("10.0.0.1", ROUTE_ECONOM);
+
+        assertThat(pinCount()).isEqualTo(2);
+    }
+
+    /**
+     * Риск: обход через соседние ячейки. Зона k — ячейка ± 1, поэтому пины одного клиента в ячейках
+     * на расстоянии ≤ 2 попали бы в одну зону; такой пин не записывается.
+     */
+    @Test
+    void sameClientInNearbyCellDoesNotAddPin() throws Exception {
+        createQuoteFrom("10.0.0.1", ROUTE_ECONOM);
+        createQuoteFrom("10.0.0.1", routeShiftedNorth(1));
+        createQuoteFrom("10.0.0.1", routeShiftedNorth(2));
+
+        assertThat(pinCount()).isEqualTo(1);
+    }
+
+    /** Риск: дедупликация слишком широкая — спрос клиента в другом районе тоже должен учитываться. */
+    @Test
+    void sameClientInDistantCellAddsPin() throws Exception {
+        createQuoteFrom("10.0.0.1", ROUTE_ECONOM);
+        createQuoteFrom("10.0.0.1", routeShiftedNorth(3));
+
+        assertThat(pinCount()).isEqualTo(2);
+    }
+
+    /** Риск: в базе хранится IP — персональные данные. Хранится только HMAC-хэш. */
+    @Test
+    void pinStoresHashedClientKeyNotRawIp() throws Exception {
+        createQuoteFrom("10.0.0.1", ROUTE_ECONOM);
+
+        String key = jdbc.queryForObject("SELECT client_key FROM demand_pin", String.class);
+        assertThat(key).matches("[0-9a-f]{64}").doesNotContain("10.0.0.1");
+    }
+
+    /** Риск: двойной клик / параллельные запросы одного клиента проходят проверку одновременно. */
+    @org.junit.jupiter.api.RepeatedTest(3)
+    void concurrentQuotesFromSameClientAddOnePin() throws Exception {
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(5);
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.List<java.util.concurrent.Future<JsonNode>> results = new java.util.ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    return createQuoteFrom("10.0.0.7", ROUTE_ECONOM);
+                }));
+            }
+            start.countDown();
+            for (java.util.concurrent.Future<JsonNode> f : results) {
+                f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(pinCount()).isEqualTo(1);
     }
 
     /** Риск: старые пины продолжают поднимать цену. Пин старше окна (10 мин) не учитывается. */

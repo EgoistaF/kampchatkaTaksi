@@ -27,13 +27,18 @@ public class DemandPin {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
+    /** HMAC от IP клиента ({@link ClientKeyHasher}); null — клиент неизвестен. */
+    @Column(name = "client_key", length = 64)
+    private String clientKey;
+
     protected DemandPin() {
     }
 
-    public DemandPin(int cellLat, int cellLon, Instant createdAt) {
+    public DemandPin(int cellLat, int cellLon, Instant createdAt, String clientKey) {
         this.cellLat = cellLat;
         this.cellLon = cellLon;
         this.createdAt = createdAt;
+        this.clientKey = clientKey;
     }
 
     public Long getId() {

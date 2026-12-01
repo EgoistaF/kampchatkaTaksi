@@ -7,6 +7,7 @@ import ru.taksi.api.DomainException;
 import ru.taksi.city.City;
 import ru.taksi.city.CityRepository;
 import ru.taksi.config.TaksiProperties;
+import ru.taksi.demand.ClientKeyHasher;
 import ru.taksi.demand.DemandPin;
 import ru.taksi.demand.DemandPinRepository;
 import ru.taksi.driver.Driver;
@@ -50,13 +51,15 @@ public class QuoteService {
     private final PriceQuoteRepository quotes;
     private final RouteEstimator routeEstimator;
     private final SurgeCalculator surgeCalculator;
+    private final ClientKeyHasher clientKeys;
     private final TaksiProperties props;
     private final Clock clock;
 
     @SuppressWarnings("java:S107")
     public QuoteService(CityRepository cities, TariffRepository tariffs, TariffOptionRepository options, DriverRepository drivers,
                         DemandPinRepository pins, PriceQuoteRepository quotes, RouteEstimator routeEstimator,
-                        SurgeCalculator surgeCalculator, TaksiProperties props, Clock clock) {
+                        SurgeCalculator surgeCalculator, ClientKeyHasher clientKeys, TaksiProperties props,
+                        Clock clock) {
         this.cities = cities;
         this.tariffs = tariffs;
         this.options = options;
@@ -65,6 +68,7 @@ public class QuoteService {
         this.quotes = quotes;
         this.routeEstimator = routeEstimator;
         this.surgeCalculator = surgeCalculator;
+        this.clientKeys = clientKeys;
         this.props = props;
         this.clock = clock;
     }
@@ -72,9 +76,11 @@ public class QuoteService {
     /**
      * Транзакция: запись пина + запись quote. Если расчёт упадёт, пин тоже откатится,
      * и неудачный запрос не повлияет на спрос.
+     *
+     * @param clientAddress IP клиента: повторные запросы одного клиента не накручивают спрос (хранится только HMAC)
      */
     @Transactional
-    public QuoteResponse createQuote(CreateQuoteRequest request) {
+    public QuoteResponse createQuote(CreateQuoteRequest request, String clientAddress) {
         Instant now = Instant.now(clock);
         GeoPoint from = request.from().toGeoPoint();
         GeoPoint to = request.to().toGeoPoint();
@@ -86,7 +92,7 @@ public class QuoteService {
         List<TariffOption> selectedOptions = resolveOptions(city.getCode(), request.options());
 
         RouteEstimator.Estimate route = routeEstimator.estimateRide(from, to);
-        SurgeResult surge = registerPinAndCalculateSurge(from, now);
+        SurgeResult surge = registerPinAndCalculateSurge(from, clientKeys.keyOf(clientAddress), now);
         RouteEstimator.Estimate pickup = estimatePickup(city.getCode(), tariff.getCode(), from).orElse(null);
         boolean longPickup = pickup != null && isLongPickup(pickup);
 
@@ -150,12 +156,14 @@ public class QuoteService {
      * Слайд 7: пин ставится до заказа; r = пины / свободные машины в зоне.
      * Сглаживание — зона считается вместе с соседними ячейками (neighbor-radius).
      */
-    private SurgeResult registerPinAndCalculateSurge(GeoPoint from, Instant now) {
+    private SurgeResult registerPinAndCalculateSurge(GeoPoint from, String clientKey, Instant now) {
         TaksiProperties.Surge s = props.surge();
         GridCell cell = GridCell.of(from, s.cellSizeDeg());
-        pins.save(new DemandPin(cell.latIdx(), cell.lonIdx(), now));
-
         int rad = s.neighborRadius();
+        if (shouldRegisterPin(cell, clientKey, rad, now.minus(s.pinWindow()))) {
+            pins.save(new DemandPin(cell.latIdx(), cell.lonIdx(), now, clientKey));
+        }
+
         long pinCount = pins.countInCells(
                 cell.latIdx() - rad, cell.latIdx() + rad,
                 cell.lonIdx() - rad, cell.lonIdx() + rad,
@@ -164,6 +172,23 @@ public class QuoteService {
                 cell.minLat(rad, s.cellSizeDeg()), cell.maxLat(rad, s.cellSizeDeg()),
                 cell.minLon(rad, s.cellSizeDeg()), cell.maxLon(rad, s.cellSizeDeg()));
         return surgeCalculator.calculate(pinCount, freeCars);
+    }
+
+    /**
+     * Защита от накрутки k: не больше одного пина клиента на зону за окно. Зона — ячейка ± rad, поэтому
+     * пины одного клиента должны отстоять друг от друга больше чем на 2 × rad ячеек: тогда в любую зону
+     * попадает не больше одного из них. Проверка и запись под advisory-блокировкой клиента (до commit).
+     */
+    private boolean shouldRegisterPin(GridCell cell, String clientKey, int rad, Instant since) {
+        if (clientKey == null) {
+            return true;
+        }
+        pins.lockClient(clientKey);
+        int dedupe = 2 * rad;
+        return !pins.existsClientPinInCells(clientKey,
+                cell.latIdx() - dedupe, cell.latIdx() + dedupe,
+                cell.lonIdx() - dedupe, cell.lonIdx() + dedupe,
+                since);
     }
 
     /** Прогноз подачи: ближайший свободный водитель тарифа в радиусе поиска. */

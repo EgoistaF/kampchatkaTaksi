@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -37,7 +38,8 @@ public class QuoteController {
     @PostMapping
     @Operation(summary = "Рассчитать и зафиксировать цену поездки",
             description = "Город определяется по точке А (см. GET /api/v1/cities), цена — в валюте города. "
-                    + "Ставит пин спроса в точке А, считает k, прогноз подачи и цену. "
+                    + "Ставит пин спроса в точке А (не больше одного от клиента на зону за 10 мин — "
+                    + "повторные запросы не поднимают k), считает k, прогноз подачи и цену. "
                     + "Цена действует ограниченное время (expiresAt).")
     @ApiResponse(responseCode = "201", description = "Цена рассчитана и зафиксирована. "
             + "Заголовок Location содержит адрес созданного предложения.",
@@ -79,8 +81,11 @@ public class QuoteController {
                                      "detail":"Неизвестные или неактивные опции: [JACUZZI]","instance":"/api/v1/quotes",
                                      "code":"UNKNOWN_OPTION"}""")
                     }))
-    public ResponseEntity<QuoteResponse> create(@Valid @RequestBody CreateQuoteRequest request) {
-        QuoteResponse quote = service.createQuote(request);
+    public ResponseEntity<QuoteResponse> create(@Valid @RequestBody CreateQuoteRequest request,
+                                                HttpServletRequest http) {
+        // Только адрес TCP-соединения: X-Forwarded-For не читаем — его подделает любой клиент.
+        // За прокси нужно включить server.forward-headers-strategy (см. README).
+        QuoteResponse quote = service.createQuote(request, http.getRemoteAddr());
         return ResponseEntity.created(URI.create("/api/v1/quotes/" + quote.id())).body(quote);
     }
 
