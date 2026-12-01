@@ -9,9 +9,12 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.ActiveProfiles;
+import ru.taksi.dispatch.DispatchService;
+import ru.taksi.dispatch.DispatchService.GroupReport;
 import ru.taksi.order.OrderService;
 
 import javax.sql.DataSource;
+import java.time.Duration;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -34,9 +37,14 @@ class DemoDataScriptTest {
     JdbcTemplate jdbc;
     @Autowired
     OrderService orders;
+    @Autowired
+    DispatchService dispatch;
+    @Autowired
+    MutableClock clock;
 
     @BeforeEach
     void setUp() {
+        clock.set(TestClockConfig.T0);
         TestDb.clean(jdbc);
     }
 
@@ -91,5 +99,41 @@ class DemoDataScriptTest {
 
         assertThat(jdbc.queryForObject("SELECT lat FROM driver WHERE full_name = 'Демо Бишкек 2'", Double.class))
                 .isEqualTo(42.8760);
+    }
+
+    /**
+     * Регрессия демо-сценария (scripts/demo.sh, «Слайд 8 на карте»): на позициях московских демо-водителей
+     * венгерский алгоритм должен выигрывать у жадного. Если кто-то сдвинет водителей в R__demo_drivers.sql,
+     * на защите отчёт покажет «подача X мин (жадно было бы X)», и пример перестанет что-либо доказывать.
+     * Точки заказов — те же, что в demo.sh.
+     */
+    @Test
+    void moscowDemoPositionsShowHungarianAdvantage() {
+        runDemoScript();
+        UUID first = demoOrder("+79990000001", 37.6333);    // заказ А: 1 км восточнее водителя 1, создан первым
+        UUID second = demoOrder("+79990000002", 37.5934);   // заказ Б: 1,5 км западнее водителя 1
+
+        GroupReport moscow = dispatch.runRound().groups().stream()
+                .filter(g -> g.city().equals("MOSCOW")).findFirst().orElseThrow();
+
+        assertThat(moscow.assignments()).hasSize(2);
+        // жадно: А–1 (1 км) + Б–2 (4 км) = 5 км; оптимально: А–2 (1,5 км) + Б–1 (1,5 км) = 3 км; 3,25 мин на км
+        assertThat(moscow.totalPickupMin()).isCloseTo(9.8, org.assertj.core.api.Assertions.within(0.3));
+        assertThat(moscow.greedyTotalPickupMin()).isCloseTo(16.3, org.assertj.core.api.Assertions.within(0.3));
+        assertThat(driverName(first)).isEqualTo("Демо Водитель 2");
+        assertThat(driverName(second)).isEqualTo("Демо Водитель 1");
+    }
+
+    private UUID demoOrder(String phone, double fromLon) {
+        clock.advance(Duration.ofSeconds(1));   // однозначный порядок создания: жадный выбор идёт по нему
+        long passenger = TestDb.insertPassenger(jdbc, phone);
+        UUID quote = TestDb.insertQuote(jdbc, "MOSCOW", "ECONOM", 55.7558, fromLon, clock.instant());
+        return orders.createOrder(passenger, "k", quote).order().id();
+    }
+
+    private String driverName(UUID order) {
+        return jdbc.queryForObject(
+                "SELECT d.full_name FROM ride_order o JOIN driver d ON d.id = o.driver_id WHERE o.id = ?",
+                String.class, order);
     }
 }

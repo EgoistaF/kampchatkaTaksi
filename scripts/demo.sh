@@ -111,5 +111,40 @@ done
 step "Шаги 7–8. Куда ушли деньги"
 call GET "$U/driver/orders/$ORDER/settlement" -H "X-Driver-Id: $DRIVER" | money_table
 
+step "Слайд 8 на карте: два заказа в Москве — венгерский алгоритм против жадного"
+# Демо-водители 1 и 2 стоят на одной параллели в 2,5 км друг от друга (R__demo_drivers.sql).
+# Заказ А — в 1 км восточнее водителя 1 (создаётся первым), заказ Б — в 1,5 км западнее.
+# Жадно: А берёт ближайшего (1), Б достаётся дальний (2). Венгерский минимизирует сумму подач.
+moscow_order() {   # moscow_order <lon точки А> → "<passenger> <order>"
+  local phone p q o
+  phone="+7999$(printf '%07d' $(( ($(date +%s) * 32768 + RANDOM) % 10000000 )))"
+  p=$(call POST "$U/passengers" -H "$H" -d "{\"fullName\":\"Демо Москва\",\"phone\":\"$phone\"}" | json id)
+  q=$(call POST "$U/quotes" -H "$H" \
+    -d "{\"from\":{\"lat\":55.7558,\"lon\":$1},\"to\":{\"lat\":55.7299,\"lon\":37.6036},\"tariff\":\"ECONOM\"}" | json id)
+  o=$(call POST "$U/orders" -H "$H" -H "X-Passenger-Id: $p" -H "Idempotency-Key: demo-msk-$RANDOM" \
+    -d "{\"quoteId\":\"$q\"}" | json id)
+  echo "$p $o"
+}
+read -r PA OA <<<"$(moscow_order 37.6333)"
+read -r PB OB <<<"$(moscow_order 37.5934)"
+call POST "$U/dispatch/run" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+g = [g for g in d["groups"] if g["city"] == "MOSCOW"]
+if g and g[0]["orders"] == 2:
+    g = g[0]
+    print("  Подача: венгерский %s мин, жадно было бы %s мин" % (g["totalPickupMin"], g["greedyTotalPickupMin"]))
+else:
+    print("  Фоновый раунд успел распределить заказы по отдельности — запустите сценарий ещё раз")
+'
+for pair in "А:$PA:$OA" "Б:$PB:$OB"; do
+  IFS=: read -r name p o <<<"$pair"
+  echo "  Заказ $name → $(call GET "$U/orders/$o" -H "X-Passenger-Id: $p" | json driver.name)"
+done
+# Отменяем оба заказа: водители освобождаются и остаются на местах — сценарий можно повторить.
+call POST "$U/orders/$OA/cancel" -H "X-Passenger-Id: $PA" >/dev/null
+call POST "$U/orders/$OB/cancel" -H "X-Passenger-Id: $PB" >/dev/null
+echo "  (оба заказа отменены, водители снова свободны)"
+
 echo
 echo "Готово. Swagger: $BASE/swagger-ui.html"
