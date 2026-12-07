@@ -6,3 +6,8 @@ spring:
 taksi:
   dispatch:
     enabled: false
+  auth:
+    jwt-secret: test-only-jwt-secret-0123456789abcdef   # совпадает с AuthIntegrationTest.TEST_SECRET
+  rate-limit:                # остальные тесты шлют много запросов с 127.0.0.1 в «замороженную» минуту;
+    auth-per-minute: 1000000 # сам лимит проверяет RateLimitIntegrationTest со своими значениями
+    quotes-per-minute: 1000000

@@ -15,7 +15,9 @@ import ru.taksi.dispatch.DispatchService.GroupReport;
 import ru.taksi.order.OrderAction;
 import ru.taksi.order.OrderDtos;
 import ru.taksi.order.OrderService;
+import ru.taksi.auth.JwtTokens;
 import ru.taksi.support.MutableClock;
+import ru.taksi.support.TestAuth;
 import ru.taksi.support.TestClockConfig;
 import ru.taksi.support.TestDb;
 
@@ -55,6 +57,8 @@ class DispatchIntegrationTest {
     MockMvc mvc;
     @Autowired
     ApplicationContext context;
+    @Autowired
+    JwtTokens tokens;
 
     private int passengerSeq;
 
@@ -355,7 +359,8 @@ class DispatchIntegrationTest {
     void manualRunEndpoint() throws Exception {
         driver(0);
         order(1);
-        mvc.perform(post("/api/v1/dispatch/run"))
+        TestAuth auth = new TestAuth(jdbc, tokens, clock);
+        mvc.perform(post("/api/v1/dispatch/run").header("Authorization", auth.admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.assigned").value(1))
                 .andExpect(jsonPath("$.ordersCancelled").value(0))

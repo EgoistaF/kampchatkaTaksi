@@ -9,9 +9,11 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import ru.taksi.auth.AuthenticatedAccount;
 import ru.taksi.api.ApiErrors;
 import ru.taksi.settlement.SettlementDtos.EarningsResponse;
 import ru.taksi.settlement.SettlementDtos.SettlementResponse;
@@ -26,8 +28,6 @@ import static ru.taksi.api.ApiErrors.PROBLEM_JSON;
 @Tag(name = "Расчёт с водителем", description = "Шаги 7–8: оплата и «куда идут деньги» (слайды 9–10)")
 public class SettlementController {
 
-    private static final String DRIVER_HEADER = "X-Driver-Id";
-
     private final SettlementService service;
 
     public SettlementController(SettlementService service) {
@@ -35,26 +35,30 @@ public class SettlementController {
     }
 
     @GetMapping("/api/v1/driver/orders/{id}/settlement")
+    @SecurityRequirement(name = ApiErrors.BEARER)
     @Operation(summary = "Детализация завершённой поездки", description = "Только для водителя этой поездки.")
     @ApiResponse(responseCode = "200", description = "Статьи расчёта и остаток водителю")
     @ApiErrors.Unauthorized
+    @ApiErrors.Forbidden
     @ApiResponse(responseCode = "404", description = "SETTLEMENT_NOT_FOUND — поездка не завершена или не ваша",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
-    public SettlementResponse settlement(@RequestHeader(DRIVER_HEADER) Long driverId, @PathVariable UUID id) {
-        return service.forDriver(driverId, id);
+    public SettlementResponse settlement(@AuthenticationPrincipal AuthenticatedAccount me, @PathVariable UUID id) {
+        return service.forDriver(me.requireDriverId(), id);
     }
 
     @GetMapping("/api/v1/driver/earnings")
+    @SecurityRequirement(name = ApiErrors.BEARER)
     @Operation(summary = "Заработок водителя за период",
             description = "По умолчанию — последние 7 дней. Период не длиннее 31 дня. Время в ISO-8601 (UTC).")
     @ApiResponse(responseCode = "200", description = "Итоги по валютам")
     @ApiResponse(responseCode = "400", description = "INVALID_PERIOD",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
     @ApiErrors.Unauthorized
-    public EarningsResponse earnings(@RequestHeader(DRIVER_HEADER) Long driverId,
+    @ApiErrors.Forbidden
+    public EarningsResponse earnings(@AuthenticationPrincipal AuthenticatedAccount me,
                                      @Parameter(example = "2026-11-17T00:00:00Z") @RequestParam(required = false) Instant from,
                                      @Parameter(example = "2026-11-25T00:00:00Z") @RequestParam(required = false) Instant to) {
-        return service.earnings(driverId, from, to);
+        return service.earnings(me.requireDriverId(), from, to);
     }
 
     @GetMapping("/api/v1/settlements/preview")

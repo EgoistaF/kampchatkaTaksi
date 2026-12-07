@@ -14,7 +14,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import ru.taksi.api.DomainException;
+import ru.taksi.auth.JwtTokens;
 import ru.taksi.support.MutableClock;
+import ru.taksi.support.TestAuth;
 import ru.taksi.support.TestClockConfig;
 import ru.taksi.support.TestDb;
 
@@ -56,6 +58,9 @@ class OrderApiIntegrationTest {
     @Autowired
     MutableClock clock;
     @Autowired
+    JwtTokens tokens;
+    TestAuth auth;
+    @Autowired
     OrderService orderService;
 
     long passenger;
@@ -66,6 +71,7 @@ class OrderApiIntegrationTest {
     void setUp() {
         clock.set(TestClockConfig.T0);
         TestDb.clean(jdbc);
+        auth = new TestAuth(jdbc, tokens, clock);
         passenger = TestDb.insertPassenger(jdbc, "+996555000001");
         otherPassenger = TestDb.insertPassenger(jdbc, "+996555000002");
         driver = TestDb.insertDriver(jdbc, "BISHKEK", "ECONOM", "FREE", 42.8760, 74.6040);
@@ -85,7 +91,7 @@ class OrderApiIntegrationTest {
         var req = post("/api/v1/orders").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"quoteId\":\"" + quoteId + "\"}");
         if (passengerId != null) {
-            req.header("X-Passenger-Id", passengerId);
+            req.header("Authorization", auth.passenger(passengerId));
         }
         if (key != null) {
             req.header("Idempotency-Key", key);
@@ -100,7 +106,7 @@ class OrderApiIntegrationTest {
     }
 
     private ResultActions driverAction(long driverId, UUID orderId, String action) throws Exception {
-        return mvc.perform(post("/api/v1/driver/orders/" + orderId + "/" + action).header("X-Driver-Id", driverId));
+        return mvc.perform(post("/api/v1/driver/orders/" + orderId + "/" + action).header("Authorization", auth.driver(driverId)));
     }
 
     private String orderStatus(UUID id) {
@@ -202,7 +208,7 @@ class OrderApiIntegrationTest {
     @Test
     void afterCancelPassengerCanOrderAgain() throws Exception {
         UUID first = createOrder();
-        mvc.perform(post("/api/v1/orders/" + first + "/cancel").header("X-Passenger-Id", passenger))
+        mvc.perform(post("/api/v1/orders/" + first + "/cancel").header("Authorization", auth.passenger(passenger)))
                 .andExpect(status().isOk());
         postOrder(passenger, "key-2", newQuote()).andExpect(status().isCreated());
     }
@@ -214,11 +220,17 @@ class OrderApiIntegrationTest {
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
     }
 
+    /**
+     * Регрессия: раньше пассажир определялся заголовком X-Passenger-Id, и любой мог создать заказ от чужого
+     * имени. Теперь заголовок игнорируется — без токена 401.
+     */
     @Test
-    void unknownPassengerIs401() throws Exception {
-        postOrder(999_999L, "key-1", newQuote())
+    void legacyPassengerHeaderNoLongerAuthenticates() throws Exception {
+        mvc.perform(post("/api/v1/orders").header("X-Passenger-Id", passenger).header("Idempotency-Key", "key-1")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"quoteId\":\"" + newQuote() + "\"}"))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.code").value("UNKNOWN_PASSENGER"));
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        assertThat(orderCount()).isZero();
     }
 
     @Test
@@ -242,10 +254,10 @@ class OrderApiIntegrationTest {
     void passengerCannotSeeOrCancelForeignOrder() throws Exception {
         UUID id = createOrder();
 
-        mvc.perform(get("/api/v1/orders/" + id).header("X-Passenger-Id", otherPassenger))
+        mvc.perform(get("/api/v1/orders/" + id).header("Authorization", auth.passenger(otherPassenger)))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("ORDER_NOT_FOUND"));
-        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("X-Passenger-Id", otherPassenger))
+        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("Authorization", auth.passenger(otherPassenger)))
                 .andExpect(status().isNotFound());
 
         assertThat(orderStatus(id)).isEqualTo("SEARCHING");
@@ -264,14 +276,14 @@ class OrderApiIntegrationTest {
     @Test
     void historyContainsOnlyOwnOrdersAndIsBounded() throws Exception {
         UUID own = createOrder();
-        mvc.perform(get("/api/v1/orders").header("X-Passenger-Id", passenger))
+        mvc.perform(get("/api/v1/orders").header("Authorization", auth.passenger(passenger)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.items[0].id").value(own.toString()))
                 .andExpect(jsonPath("$.totalItems").value(1));
-        mvc.perform(get("/api/v1/orders").header("X-Passenger-Id", otherPassenger))
+        mvc.perform(get("/api/v1/orders").header("Authorization", auth.passenger(otherPassenger)))
                 .andExpect(jsonPath("$.items.length()").value(0));
-        mvc.perform(get("/api/v1/orders").param("size", "500").header("X-Passenger-Id", passenger))
+        mvc.perform(get("/api/v1/orders").param("size", "500").header("Authorization", auth.passenger(passenger)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_PAGE"));
     }
@@ -285,7 +297,7 @@ class OrderApiIntegrationTest {
         orderService.assignDriver(id, driver);
         assertThat(driverStatus(driver)).isEqualTo("BUSY");
 
-        mvc.perform(get("/api/v1/driver/orders/current").header("X-Driver-Id", driver))
+        mvc.perform(get("/api/v1/driver/orders/current").header("Authorization", auth.driver(driver)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(id.toString()));
 
@@ -301,7 +313,7 @@ class OrderApiIntegrationTest {
         assertThat(lat).isEqualTo(B_LAT);
         assertThat(eventActions(id)).containsExactly("CREATE", "ASSIGN", "ACCEPT", "ARRIVE", "START", "COMPLETE");
 
-        mvc.perform(get("/api/v1/driver/orders/current").header("X-Driver-Id", driver))
+        mvc.perform(get("/api/v1/driver/orders/current").header("Authorization", auth.driver(driver)))
                 .andExpect(status().isNoContent());
     }
 
@@ -339,7 +351,7 @@ class OrderApiIntegrationTest {
         orderService.assignDriver(id, driver);
         driverAction(driver, id, "accept");
 
-        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("X-Passenger-Id", passenger))
+        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("Authorization", auth.passenger(passenger)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.cancelledBy").value("PASSENGER"));
@@ -349,9 +361,9 @@ class OrderApiIntegrationTest {
     @Test
     void repeatedCancelIsIdempotent() throws Exception {
         UUID id = createOrder();
-        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("X-Passenger-Id", passenger))
+        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("Authorization", auth.passenger(passenger)))
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("X-Passenger-Id", passenger))
+        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("Authorization", auth.passenger(passenger)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
         assertThat(eventActions(id)).containsExactly("CREATE", "PASSENGER_CANCEL");
@@ -365,7 +377,7 @@ class OrderApiIntegrationTest {
         driverAction(driver, id, "arrive");
         driverAction(driver, id, "start");
 
-        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("X-Passenger-Id", passenger))
+        mvc.perform(post("/api/v1/orders/" + id + "/cancel").header("Authorization", auth.passenger(passenger)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("INVALID_STATE_TRANSITION"));
         assertThat(orderStatus(id)).isEqualTo("IN_PROGRESS");
@@ -433,7 +445,7 @@ class OrderApiIntegrationTest {
         UUID id = createOrder();
         orderService.assignDriver(id, driver);
 
-        mvc.perform(post("/api/v1/driver/offline").header("X-Driver-Id", driver))
+        mvc.perform(post("/api/v1/driver/offline").header("Authorization", auth.driver(driver)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("DRIVER_HAS_ACTIVE_ORDER"));
         assertThat(driverStatus(driver)).isEqualTo("BUSY");
@@ -441,16 +453,16 @@ class OrderApiIntegrationTest {
 
     @Test
     void driverGoesOnlineOnlyInsideOwnCity() throws Exception {
-        mvc.perform(post("/api/v1/driver/offline").header("X-Driver-Id", driver))
+        mvc.perform(post("/api/v1/driver/offline").header("Authorization", auth.driver(driver)))
                 .andExpect(jsonPath("$.status").value("OFFLINE"));
 
-        mvc.perform(post("/api/v1/driver/online").header("X-Driver-Id", driver)
+        mvc.perform(post("/api/v1/driver/online").header("Authorization", auth.driver(driver))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"lat\":55.7558,\"lon\":37.6173}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("OUTSIDE_SERVICE_AREA"));
         assertThat(driverStatus(driver)).isEqualTo("OFFLINE");
 
-        mvc.perform(post("/api/v1/driver/online").header("X-Driver-Id", driver)
+        mvc.perform(post("/api/v1/driver/online").header("Authorization", auth.driver(driver))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"lat\":42.8746,\"lon\":74.5698}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("FREE"))
@@ -459,38 +471,25 @@ class OrderApiIntegrationTest {
 
     @Test
     void offlineDriverCannotSendLocation() throws Exception {
-        mvc.perform(post("/api/v1/driver/offline").header("X-Driver-Id", driver));
-        mvc.perform(put("/api/v1/driver/location").header("X-Driver-Id", driver)
+        mvc.perform(post("/api/v1/driver/offline").header("Authorization", auth.driver(driver)));
+        mvc.perform(put("/api/v1/driver/location").header("Authorization", auth.driver(driver))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"lat\":42.87,\"lon\":74.60}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("DRIVER_OFFLINE"));
     }
 
+    /** Регрессия: заголовок X-Driver-Id больше не даёт действовать за водителя. */
     @Test
-    void unknownDriverIs401() throws Exception {
-        mvc.perform(get("/api/v1/driver/me").header("X-Driver-Id", 999_999L))
+    void legacyDriverHeaderNoLongerAuthenticates() throws Exception {
+        UUID id = createOrder();
+        orderService.assignDriver(id, driver);
+        mvc.perform(post("/api/v1/driver/orders/" + id + "/accept").header("X-Driver-Id", driver))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.code").value("UNKNOWN_DRIVER"));
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
         mvc.perform(get("/api/v1/driver/me"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        assertThat(orderStatus(id)).isEqualTo("DRIVER_ASSIGNED");
     }
 
-    // ------------------------------------------------------------------ регистрация
-
-    @Test
-    void passengerRegistration() throws Exception {
-        mvc.perform(post("/api/v1/passengers").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"fullName\":\"Айгуль\",\"phone\":\"+996555123456\"}"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.id").isNumber());
-        mvc.perform(post("/api/v1/passengers").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"fullName\":\"Другая\",\"phone\":\"+996555123456\"}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("PHONE_TAKEN"));
-        mvc.perform(post("/api/v1/passengers").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"fullName\":\"X\",\"phone\":\"0555123456\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
-    }
 }

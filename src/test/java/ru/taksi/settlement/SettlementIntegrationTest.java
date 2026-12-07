@@ -15,7 +15,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import ru.taksi.order.OrderAction;
 import ru.taksi.order.OrderService;
+import ru.taksi.auth.JwtTokens;
 import ru.taksi.support.MutableClock;
+import ru.taksi.support.TestAuth;
 import ru.taksi.support.TestClockConfig;
 import ru.taksi.support.TestDb;
 
@@ -47,6 +49,9 @@ class SettlementIntegrationTest {
     OrderService orders;
     @Autowired
     MutableClock clock;
+    @Autowired
+    JwtTokens tokens;
+    TestAuth auth;
 
     long park;
     int seq;
@@ -55,6 +60,7 @@ class SettlementIntegrationTest {
     void setUp() {
         clock.set(TestClockConfig.T0);
         TestDb.clean(jdbc);
+        auth = new TestAuth(jdbc, tokens, clock);
         jdbc.update("DELETE FROM taxi_park WHERE name = 'Тест-парк'");
         park = jdbc.queryForObject(
                 "INSERT INTO taxi_park (name, commission_rate) VALUES ('Тест-парк', 0.03) RETURNING id", Long.class);
@@ -93,7 +99,7 @@ class SettlementIntegrationTest {
 
     private JsonNode settlement(long driverId, UUID order) throws Exception {
         return json.readTree(mvc.perform(get("/api/v1/driver/orders/" + order + "/settlement")
-                        .header("X-Driver-Id", driverId))
+                        .header("Authorization", auth.driver(driverId)))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
     }
 
@@ -207,12 +213,12 @@ class SettlementIntegrationTest {
         long other = driver("BISHKEK", 42.8700, 74.6000, park);
         UUID order = rideInProgress(d, BISHKEK_RIDE);
 
-        mvc.perform(get("/api/v1/driver/orders/" + order + "/settlement").header("X-Driver-Id", d))
+        mvc.perform(get("/api/v1/driver/orders/" + order + "/settlement").header("Authorization", auth.driver(d)))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("SETTLEMENT_NOT_FOUND"));
 
         orders.driverAction(d, order, OrderAction.COMPLETE);
-        mvc.perform(get("/api/v1/driver/orders/" + order + "/settlement").header("X-Driver-Id", other))
+        mvc.perform(get("/api/v1/driver/orders/" + order + "/settlement").header("Authorization", auth.driver(other)))
                 .andExpect(status().isNotFound());
         mvc.perform(get("/api/v1/driver/orders/" + order + "/settlement"))
                 .andExpect(status().isUnauthorized());
@@ -228,7 +234,7 @@ class SettlementIntegrationTest {
         orders.driverAction(d, o2, OrderAction.COMPLETE);
 
         BigDecimal net = jdbc.queryForObject("SELECT sum(driver_net) FROM ride_settlement", BigDecimal.class);
-        mvc.perform(get("/api/v1/driver/earnings").header("X-Driver-Id", d)
+        mvc.perform(get("/api/v1/driver/earnings").header("Authorization", auth.driver(d))
                         .param("from", "2026-11-24T00:00:00Z").param("to", "2026-11-25T00:00:00Z"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totals.length()").value(1))
@@ -236,7 +242,7 @@ class SettlementIntegrationTest {
                 .andExpect(jsonPath("$.totals[0].rides").value(2))
                 .andExpect(jsonPath("$.totals[0].driverNet").value(net.doubleValue()));
 
-        mvc.perform(get("/api/v1/driver/earnings").header("X-Driver-Id", d)
+        mvc.perform(get("/api/v1/driver/earnings").header("Authorization", auth.driver(d))
                         .param("from", "2026-11-25T00:00:00Z").param("to", "2026-11-26T00:00:00Z"))
                 .andExpect(jsonPath("$.totals.length()").value(0));
     }
@@ -244,11 +250,11 @@ class SettlementIntegrationTest {
     @Test
     void earningsPeriodIsBounded() throws Exception {
         long d = driver("BISHKEK", 42.8800, 74.6037, park);
-        mvc.perform(get("/api/v1/driver/earnings").header("X-Driver-Id", d)
+        mvc.perform(get("/api/v1/driver/earnings").header("Authorization", auth.driver(d))
                         .param("from", "2026-01-01T00:00:00Z").param("to", "2026-11-25T00:00:00Z"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_PERIOD"));
-        mvc.perform(get("/api/v1/driver/earnings").header("X-Driver-Id", d)
+        mvc.perform(get("/api/v1/driver/earnings").header("Authorization", auth.driver(d))
                         .param("from", "2026-11-25T00:00:00Z").param("to", "2026-11-24T00:00:00Z"))
                 .andExpect(status().isBadRequest());
     }

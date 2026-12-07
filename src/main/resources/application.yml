@@ -49,6 +49,18 @@ taksi:
     max-pickup-km: 10        # дальше — пара запрещена
     offer-timeout: 60s       # водитель не принял предложение → заказ снова в поиске
     search-timeout: 5m       # водитель не найден за 5 мин непрерывного поиска → система отменяет заказ
+  auth:
+    jwt-secret: ${TAKSI_JWT_SECRET:}   # обязательно, ≥ 32 байт; без него сервис не стартует (кроме профилей demo/test)
+    token-ttl: 1h
+    admin-phone: ${TAKSI_ADMIN_PHONE:}         # первый администратор: создаётся при старте, если учётки с этим
+    admin-password: ${TAKSI_ADMIN_PASSWORD:}   # телефоном ещё нет; пароль 8–72 байт. Пусто — не создаётся
+    login-max-failures: 5      # неудачных входов на один телефон за окно → дальше 429 до конца окна
+    login-failure-window: 15m
+  rate-limit:                # лимит с одного IP в минуту (IPv6 — по сети /64); сверх — 429 RATE_LIMITED
+    enabled: true
+    auth-per-minute: 20      # POST /auth/login, /auth/register, /auth/password: каждый — проверка BCrypt (~80 мс CPU)
+    quotes-per-minute: 60    # POST /quotes: каждый — запись в БД
+    max-clients: 100000      # адресов в памяти одновременно (~15 МБ); переполнение → 429 для новых адресов
 
 springdoc:
   swagger-ui:

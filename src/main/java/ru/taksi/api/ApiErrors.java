@@ -14,6 +14,8 @@ import java.lang.annotation.Target;
 public final class ApiErrors {
 
     public static final String PROBLEM_JSON = "application/problem+json";
+    /** Имя схемы безопасности в Swagger (см. OpenApiConfig): Authorization: Bearer <JWT>. */
+    public static final String BEARER = "bearer";
 
     private ApiErrors() {
     }
@@ -21,9 +23,17 @@ public final class ApiErrors {
     @Target(ElementType.METHOD)
     @Retention(RetentionPolicy.RUNTIME)
     @ApiResponse(responseCode = "401",
-            description = "UNAUTHENTICATED — нет заголовка с id; UNKNOWN_PASSENGER / UNKNOWN_DRIVER — id не найден",
+            description = "UNAUTHENTICATED — нет токена, он просрочен, подделан или учётка удалена",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
     public @interface Unauthorized {
+    }
+
+    @Target(ElementType.METHOD)
+    @Retention(RetentionPolicy.RUNTIME)
+    @ApiResponse(responseCode = "403",
+            description = "FORBIDDEN — роль учётки не подходит для этого действия",
+            content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
+    public @interface Forbidden {
     }
 
     @Target(ElementType.METHOD)

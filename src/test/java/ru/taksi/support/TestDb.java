@@ -25,6 +25,8 @@ public final class TestDb {
 
     public static void clean(JdbcTemplate jdbc) {
         requireTestDatabase(jdbc.queryForObject("SELECT current_database()", String.class));
+        jdbc.update("DELETE FROM account");
+        jdbc.update("DELETE FROM login_failure");
         jdbc.update("DELETE FROM ride_settlement");
         jdbc.update("DELETE FROM order_event");
         jdbc.update("DELETE FROM ride_order");

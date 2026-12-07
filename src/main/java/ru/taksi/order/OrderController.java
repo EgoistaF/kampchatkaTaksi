@@ -18,6 +18,9 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import ru.taksi.auth.AuthenticatedAccount;
 import ru.taksi.api.ApiErrors;
 import ru.taksi.order.OrderDtos.CreateOrderRequest;
 import ru.taksi.order.OrderDtos.CreateResult;
@@ -32,10 +35,9 @@ import static ru.taksi.api.ApiErrors.PROBLEM_JSON;
 @RestController
 @RequestMapping("/api/v1/orders")
 @Tag(name = "Заказы (пассажир)", description = "Шаг 3: заказ по зафиксированной цене. "
-        + "Учебный MVP: пассажир указывается в заголовке X-Passenger-Id.")
+        + "Только роль PASSENGER: пассажир определяется по токену (Authorization: Bearer …).")
+@SecurityRequirement(name = ApiErrors.BEARER)
 public class OrderController {
-
-    public static final String PASSENGER_HEADER = "X-Passenger-Id";
 
     private final OrderService service;
 
@@ -53,16 +55,17 @@ public class OrderController {
             + "INVALID_IDEMPOTENCY_KEY",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
     @ApiErrors.Unauthorized
+    @ApiErrors.Forbidden
     @ApiResponse(responseCode = "409", description = "QUOTE_ALREADY_USED, ACTIVE_ORDER_EXISTS, IDEMPOTENCY_KEY_REUSED",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
     @ApiResponse(responseCode = "422", description = "QUOTE_NOT_FOUND, QUOTE_EXPIRED",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
     public ResponseEntity<OrderResponse> create(
-            @RequestHeader(PASSENGER_HEADER) Long passengerId,
+            @AuthenticationPrincipal AuthenticatedAccount me,
             @Parameter(description = "Ключ идемпотентности, 1–64 символа [A-Za-z0-9_-]")
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody CreateOrderRequest request) {
-        CreateResult result = service.createOrder(passengerId, idempotencyKey, request.quoteId());
+        CreateResult result = service.createOrder(me.requirePassengerId(), idempotencyKey, request.quoteId());
         if (!result.created()) {
             return ResponseEntity.ok(result.order());
         }
@@ -75,9 +78,10 @@ public class OrderController {
     @Operation(summary = "Заказ пассажира")
     @ApiResponse(responseCode = "200", description = "Заказ")
     @ApiErrors.Unauthorized
+    @ApiErrors.Forbidden
     @ApiErrors.OrderNotFound
-    public OrderResponse get(@RequestHeader(PASSENGER_HEADER) Long passengerId, @PathVariable UUID id) {
-        return service.getOrder(passengerId, id);
+    public OrderResponse get(@AuthenticationPrincipal AuthenticatedAccount me, @PathVariable UUID id) {
+        return service.getOrder(me.requirePassengerId(), id);
     }
 
     @GetMapping
@@ -86,10 +90,11 @@ public class OrderController {
     @ApiResponse(responseCode = "400", description = "INVALID_PAGE",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
     @ApiErrors.Unauthorized
-    public OrderPage list(@RequestHeader(PASSENGER_HEADER) Long passengerId,
+    @ApiErrors.Forbidden
+    public OrderPage list(@AuthenticationPrincipal AuthenticatedAccount me,
                           @RequestParam(defaultValue = "0") int page,
                           @RequestParam(defaultValue = "20") int size) {
-        return service.listOrders(passengerId, page, size);
+        return service.listOrders(me.requirePassengerId(), page, size);
     }
 
     @PostMapping("/{id}/cancel")
@@ -98,9 +103,10 @@ public class OrderController {
                     + "Повторная отмена уже отменённого заказа возвращает 200.")
     @ApiResponse(responseCode = "200", description = "Заказ отменён")
     @ApiErrors.Unauthorized
+    @ApiErrors.Forbidden
     @ApiErrors.OrderNotFound
     @ApiErrors.InvalidTransition
-    public OrderResponse cancel(@RequestHeader(PASSENGER_HEADER) Long passengerId, @PathVariable UUID id) {
-        return service.cancelByPassenger(passengerId, id);
+    public OrderResponse cancel(@AuthenticationPrincipal AuthenticatedAccount me, @PathVariable UUID id) {
+        return service.cancelByPassenger(me.requirePassengerId(), id);
     }
 }

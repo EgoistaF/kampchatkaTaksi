@@ -30,9 +30,6 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
-    /** Заголовки, которые в учебном MVP заменяют аутентификацию. */
-    private static final java.util.Set<String> IDENTITY_HEADERS = java.util.Set.of("X-Passenger-Id", "X-Driver-Id");
-
     @ExceptionHandler(DomainException.class)
     public ProblemDetail handleDomain(DomainException ex) {
         ProblemDetail pd = ProblemDetail.forStatusAndDetail(ex.status(), ex.getMessage());
@@ -78,12 +75,10 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                                                                           HttpStatusCode status,
                                                                           WebRequest request) {
         if (ex instanceof MissingRequestHeaderException missing) {
-            boolean identity = IDENTITY_HEADERS.contains(missing.getHeaderName());
-            HttpStatus st = identity ? HttpStatus.UNAUTHORIZED : HttpStatus.BAD_REQUEST;
-            ProblemDetail pd = ProblemDetail.forStatusAndDetail(st,
+            ProblemDetail pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
                     "Нет обязательного заголовка " + missing.getHeaderName());
-            pd.setProperty("code", identity ? "UNAUTHENTICATED" : "MISSING_HEADER");
-            return ResponseEntity.status(st).body(pd);
+            pd.setProperty("code", "MISSING_HEADER");
+            return ResponseEntity.badRequest().body(pd);
         }
         return super.handleServletRequestBindingException(ex, headers, status, request);
     }

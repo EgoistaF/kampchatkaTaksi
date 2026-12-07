@@ -1,3 +1,10 @@
+# Только для локальной демонстрации: фиксированный секрет JWT. В бою — переменная TAKSI_JWT_SECRET.
+taksi:
+  auth:
+    jwt-secret: demo-only-jwt-secret-do-not-use-in-prod-0123
+    admin-phone: "+70000000000"         # демо-админ (scripts/demo.sh); в бою — TAKSI_ADMIN_PHONE/PASSWORD
+    admin-password: demo-admin-pass
+
 spring:
   flyway:
     locations: classpath:db/migration,classpath:db/demo

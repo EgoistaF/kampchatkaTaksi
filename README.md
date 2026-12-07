@@ -30,7 +30,7 @@ mvn spring-boot:run -Dspring-boot.run.profiles=demo
 open http://localhost:8080/swagger-ui.html
 ```
 
-Схема создаётся автоматически (Flyway, миграции `V1`–`V7`). Подключение к БД — через переменные окружения:
+Схема создаётся автоматически (Flyway, миграции `V1`–`V10`). Подключение к БД — через переменные окружения:
 
 | Переменная | По умолчанию |
 |---|---|
@@ -38,11 +38,13 @@ open http://localhost:8080/swagger-ui.html
 | `DB_USERNAME` | текущий пользователь ОС (`$USER`) |
 | `DB_PASSWORD` | пусто |
 | `TEST_DB_URL` | `jdbc:postgresql://localhost:5432/taxi_test` |
+| `TAKSI_JWT_SECRET` | **нет — обязательна** вне профилей `demo`/`test`: секрет подписи токенов, ≥ 32 байт (`openssl rand -base64 48`). Без неё сервис не стартует |
+| `TAKSI_ADMIN_PHONE`, `TAKSI_ADMIN_PASSWORD` | пусто. Если заданы — при старте создаётся администратор (только если учётки с этим телефоном ещё нет; пароль 8–72 байт). Задан только один — сервис не стартует |
 
 Тесты:
 
 ```bash
-mvn clean verify        # 686 тестов, нужна база taxi_test (тесты очищают в ней таблицы!)
+mvn clean verify        # 737 тестов, нужна база taxi_test (тесты очищают в ней таблицы!)
 ```
 
 ---
@@ -61,7 +63,40 @@ mvn clean verify        # 686 тестов, нужна база taxi_test (те�
 | 8. Расчёт | Комиссии, налоги, топливо, остаток водителю | `GET /api/v1/driver/orders/{id}/settlement` |
 
 Справочники: `GET /api/v1/cities`, `GET /api/v1/tariffs?city=BISHKEK`.
-Регистрация пассажира: `POST /api/v1/passengers`.
+
+### Вход и роли
+
+| Метод | Что делает |
+|---|---|
+| `POST /api/v1/auth/register` | `{fullName, phone, password}` → пассажир + учётка, сразу `accessToken` (JWT, 1 ч) |
+| `POST /api/v1/auth/login` | `{phone, password}` → `accessToken`, `expiresAt`, `role` |
+| `POST /api/v1/auth/password` | `{currentPassword, newPassword}` → новый токен; все прежние токены отзываются |
+| `POST /api/v1/auth/logout-all` | выйти на всех устройствах: все токены учётки, включая текущий, отзываются (204) |
+| `GET /api/v1/auth/me` | с `Authorization: Bearer <accessToken>` → id учётки, роль, id пассажира/водителя |
+
+| `POST /api/v1/admin/drivers/{driverId}/account` | только ADMIN: `{phone, password}` → учётка водителя, дальше водитель входит через `/auth/login` |
+
+Пароль хранится как BCrypt-хэш (8–72 символа, не больше 72 байт). Неверный пароль и неизвестный телефон
+дают одинаковый ответ `401 INVALID_CREDENTIALS`. После 5 неудач на один телефон за 15 минут вход (и смена пароля)
+отвечают `429 TOO_MANY_LOGIN_ATTEMPTS` до конца окна — одинаково для существующих и несуществующих номеров.
+
+Лимит по адресу клиента: с одного IP не больше 20 запросов в минуту на вход/регистрацию/смену пароля
+и 60 запросов на `POST /quotes`; сверх — `429 RATE_LIMITED` с заголовком `Retry-After`. IPv6 считается по сети /64. Пассажир и водитель определяются **только по токену**
+(`Authorization: Bearer <accessToken>`); заголовков `X-Passenger-Id` / `X-Driver-Id` и регистрации без пароля
+(`POST /passengers`) больше нет.
+
+| Кто | Что доступно |
+|---|---|
+| Все, без входа | `/auth/register`, `/auth/login`, `/cities`, `/tariffs`, `/quotes`, `/settlements/preview`, Swagger |
+| PASSENGER | `/api/v1/orders/**` — только свои заказы (чужой → 404) |
+| DRIVER | `/api/v1/driver/**` — только назначенные ему заказы и свой заработок |
+| ADMIN | `POST /api/v1/dispatch/run`, `/api/v1/admin/**`. Пассажиром или водителем админ не является |
+
+Нет токена, он просрочен, подделан или учётка удалена → `401 UNAUTHENTICATED`; роль не подходит → `403 FORBIDDEN`.
+Всё, что не открыто явно, требует входа. В Swagger UI токен вводится кнопкой **Authorize**.
+
+Демо-учётки (только профиль `demo`): админ `+70000000000` / `demo-admin-pass`; водители «Демо Бишкек N» —
+`+99670000000N`, «Демо Водитель N» — `+7900000000N`, пароль `demo-driver-pass`.
 
 ### Статусы заказа
 
@@ -151,24 +186,30 @@ U=http://localhost:8080/api/v1; H='Content-Type: application/json'
 curl "$U/settlements/preview?city=MOSCOW&tariff=ECONOM&price=699&km=13.5&parkRate=0.03"
 
 # 1–2. Пассажир и цена (Бишкек: площадь Ала-Тоо → Asia Mall)
-curl -X POST $U/passengers -H "$H" -d '{"fullName":"Айгуль","phone":"+996555000111"}'      # → id
+curl -X POST $U/auth/register -H "$H" \
+     -d '{"fullName":"Айгуль","phone":"+996555000111","password":"aigul-pass-1"}'          # → accessToken
+P="Authorization: Bearer <accessToken пассажира>"
 curl -X POST $U/quotes -H "$H" -d '{"from":{"lat":42.8765,"lon":74.6037},
   "to":{"lat":42.8559,"lon":74.5860},"tariff":"ECONOM"}'                                     # → quoteId, total
 
 # 3. Заказ
-curl -X POST $U/orders -H "$H" -H "X-Passenger-Id: <id>" -H "Idempotency-Key: demo-1" \
+curl -X POST $U/orders -H "$H" -H "$P" -H "Idempotency-Key: demo-1" \
      -d '{"quoteId":"<quoteId>"}'                                                            # → orderId
 
-# 4. Через ~5 с диспетчер назначит водителя (или сразу: POST $U/dispatch/run)
-curl $U/orders/<orderId> -H "X-Passenger-Id: <id>"                                          # → driver.id
+# 4. Через ~5 с диспетчер назначит водителя (или сразу: POST $U/dispatch/run с токеном админа)
+curl $U/orders/<orderId> -H "$P"                                                            # → driver.name
+
+# Водитель входит («Демо Бишкек 2» → +996700000002, пароль demo-driver-pass)
+curl -X POST $U/auth/login -H "$H" -d '{"phone":"+996700000002","password":"demo-driver-pass"}'
+D="Authorization: Bearer <accessToken водителя>"
 
 # 5–6. Водитель (не дольше 60 с на accept)
 for a in accept arrive start complete; do
-  curl -X POST $U/driver/orders/<orderId>/$a -H "X-Driver-Id: <driverId>"; done
+  curl -X POST $U/driver/orders/<orderId>/$a -H "$D"; done
 
 # 7–8. Куда ушли деньги
-curl $U/driver/orders/<orderId>/settlement -H "X-Driver-Id: <driverId>"
-curl $U/driver/earnings -H "X-Driver-Id: <driverId>"
+curl $U/driver/orders/<orderId>/settlement -H "$D"
+curl $U/driver/earnings -H "$D"
 ```
 
 ---
@@ -182,7 +223,8 @@ ru.taksi
 ├── city         города и зоны обслуживания
 ├── tariff       тарифы и опции по городам
 ├── quote        QuoteService — шаги 1–2, фиксация цены
-├── passenger    регистрация
+├── passenger    пассажир (регистрация — через auth)
+├── auth         учётки, вход, JWT, роли по путям (SecurityConfig), учётки водителей, первый админ
 ├── driver       Driver, DriverService — линия, координаты
 ├── order        RideOrder + OrderAction (машина состояний), OrderService — шаги 3–6
 ├── dispatch     HungarianAlgorithm, DispatchService, DispatchScheduler — шаг 4
@@ -206,6 +248,9 @@ ru.taksi
 | Повтор `POST /orders` с тем же ключом не создаёт дубль | `UNIQUE (passenger_id, idempotency_key)` + повторное чтение |
 | Зоны городов не пересекаются | `EXCLUDE USING gist` |
 | Сумма статей расчёта = цена | `CHECK` в `ride_settlement` |
+| Один телефон — одна учётка; роль соответствует владельцу (пассажир/водитель/админ) | `UNIQUE (login)`, `CHECK account_role_matches_owner` |
+| Параллельный перебор пароля не обходит лимит неудач | `pg_advisory_xact_lock` на ключ телефона |
+| Токен, выданный до смены пароля / «выйти везде», не принимается | `account.tokens_valid_after` проверяется при каждом запросе |
 | Завершение и расчёт атомарны | одна транзакция (`Propagation.MANDATORY`) |
 | Переходы статусов не гоняются | `SELECT … FOR UPDATE`: сначала заказ, потом водитель |
 
@@ -226,6 +271,10 @@ ru.taksi
 | `dispatch.offer-timeout` | 60s | время на принятие заказа |
 | `dispatch.search-timeout` | 5m | непрерывный поиск без водителя → система отменяет заказ |
 | `dispatch.enabled` | true | фоновые раунды (в тестах выключены) |
+| `auth.token-ttl` | 1h | срок действия токена |
+| `auth.login-max-failures`, `auth.login-failure-window` | 5 / 15m | лимит неудачных входов на телефон |
+| `rate-limit.auth-per-minute`, `rate-limit.quotes-per-minute` | 20 / 60 | запросов с одного IP в минуту |
+| `rate-limit.max-clients` | 100000 | адресов в памяти; при переполнении новые адреса получают 429 |
 
 Ставки комиссий, налогов и топлива хранятся в БД (`tariff`, `city`, `taxi_park`) и задаются миграциями.
 
@@ -244,6 +293,11 @@ ru.taksi
 | `DispatchIntegrationTest` | оптимальность против жадного выбора, отказ, таймаут предложения, автоотмена «водитель не найден» |
 | `SettlementIntegrationTest` | расчёт при завершении, атомарность, доступ, итоги |
 | `OpenApiContractTest` | Swagger описывает реальные коды ответов |
+| `AccessControlIntegrationTest` | каждый защищённый метод без токена → 401, чужая роль → 403, старые заголовки `X-*-Id` не работают, учётки водителей (в т. ч. двойной клик админа), первый админ из настроек, демо-учётки |
+| `RateLimitIntegrationTest` | лимит по IP: перебор по многим телефонам с одного адреса, общий счётчик входа и регистрации, сброс в новую минуту, IPv6 /64, ограничение памяти |
+| `LoginHardeningIntegrationTest` | лимит неудач (в т. ч. параллельный перебор и несуществующий телефон), сброс после окна и после успеха, смена пароля и «выйти везде» отзывают токены |
+| `AuthIntegrationTest` | вход, одинаковый ответ на неверный пароль и неизвестный телефон, BCrypt, гонка регистраций, поддельный/просроченный токен |
+| `JwtSecretStartupTest` | сервис не стартует без секрета или со слабым секретом и не печатает его в лог |
 
 Интеграционные тесты работают с настоящей PostgreSQL (`taxi_test`), а не с H2: проверяются
 настоящие ограничения, блокировки и частичные индексы.
@@ -254,10 +308,13 @@ ru.taksi
 
 | Ограничение | Последствие |
 |---|---|
-| **Нет аутентификации.** Личность передаётся заголовками `X-Passenger-Id` / `X-Driver-Id` | Любой может действовать от имени любого пользователя. **Не выкладывать в интернет.** |
-| `POST /dispatch/run` и Swagger открыты всем | Служебный метод доступен без прав |
-| Нет ограничения частоты запросов (429) | Повторные `POST /quotes` k не поднимают (один пин от IP на зону за 10 мин), но атакующий со многими IP накрутит; за NAT оператора несколько людей с одним IP дают один пин — спрос занижается |
-| Клиент определяется по адресу TCP-соединения | За прокси (nginx) все клиенты будут «одним» — нужно включить `server.forward-headers-strategy` и доверять только своему прокси |
+| Лимит неудач — по телефону | Зная чужой телефон, можно на 15 мин заблокировать владельцу вход |
+| Лимит по IP хранится в памяти одного экземпляра, окно — календарная минута | При нескольких экземплярах лимит умножается; на стыке минут возможно до 2× запросов; за общим NAT (мобильный оператор) пользователи делят лимит |
+| Отзыв токенов — с точностью до секунды (iat в JWT в секундах) | Токен, выданный в ту же секунду, что и отзыв, остаётся действительным до истечения |
+| Swagger открыт всем | Видна схема API (не данные); в бою отключить `springdoc.api-docs.enabled=false` |
+| Нет сброса забытого пароля (нужен SMS-код) | Забытый пароль восстанавливается только через администратора/БД |
+| Накрутка спроса со многих IP | Повторные `POST /quotes` k не поднимают (один пин от IP на зону за 10 мин, не больше 60 запросов с IP в минуту), но атакующий со многими IP накрутит; за NAT оператора несколько людей с одним IP дают один пин — спрос занижается |
+| Клиент определяется по адресу TCP-соединения (сервис работает без прокси) | Если поставить nginx, все клиенты станут «одним» адресом для лимитов и пинов — тогда нужно включить `server.forward-headers-strategy` и доверять только своему прокси |
 | Расстояние по прямой × 1,3, без карт и пробок | Прогноз грубее реального |
 | Зона города — прямоугольник | В Бишкеке захватывает пригороды |
 | Оплата условная (без шлюза, наличные и карта не различаются) | Шаг 7 — запись факта |
