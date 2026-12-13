@@ -24,6 +24,12 @@ const ORDER = {
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
+/** Поиск адреса (Nominatim): «Ала-Тоо» → точка А демо-маршрута, остальное → Asia Mall. */
+const isGeocoder = (url: string) => url.startsWith('https://nominatim.openstreetmap.org/');
+const geocoder = (url: string) => Promise.resolve(json(new URL(url).searchParams.get('q') === 'Ала-Тоо'
+  ? [{ lat: '42.8765', lon: '74.6037', name: 'Площадь Ала-Тоо', display_name: 'Площадь Ала-Тоо, Бишкек', address: { road: 'проспект Чуй' } }]
+  : [{ lat: '42.8559', lon: '74.586', name: 'Asia Mall', display_name: 'Asia Mall, проспект Чуй, Бишкек', address: { road: 'проспект Чуй' } }]));
+
 let orderCalls: RequestInit[] = [];
 let releaseOrder: () => void = () => {};
 
@@ -40,17 +46,27 @@ beforeEach(() => {
       return new Promise((r) => { releaseOrder = () => r(json(ORDER, 201)); });
     }
     if (url === '/api/v1/orders/o1') return Promise.resolve(json(ORDER));
+    if (isGeocoder(url)) return geocoder(url);
     return Promise.resolve(json({}, 404));
   }));
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** Ввести адрес в поле поиска и выбрать найденный вариант. */
+async function typeAddress(field: string, text: string, result: RegExp) {
+  const input = await screen.findByRole('searchbox', { name: field });
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.submit(input);
+  fireEvent.click(await screen.findByRole('button', { name: result }));
+}
+
 describe('PassengerPage', () => {
   /** Шаги 1–3: маршрут → цена с формулой → заказ ровно один, с ключом идемпотентности. */
-  it('quotes a demo route and places exactly one order on double click', async () => {
+  it('quotes a typed route and places exactly one order on double click', async () => {
     render(<PassengerPage token="tok" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Площадь Ала-Тоо → Asia Mall' }));
+    await typeAddress('Адрес точки А — откуда', 'Ала-Тоо', /Площадь Ала-Тоо, Бишкек/);
+    await typeAddress('Адрес точки Б — куда', 'Asia Mall', /Asia Mall, проспект Чуй/);
     await screen.findByRole('button', { name: /Эконом/ });
     fireEvent.click(screen.getByRole('button', { name: 'Узнать цену' }));
 
@@ -67,6 +83,26 @@ describe('PassengerPage', () => {
     await act(async () => releaseOrder());
     expect(await screen.findByText('Ваш заказ')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Отменить заказ' })).toBeEnabled();
+  });
+
+  /** Регресс: адрес можно было выбрать только кликом по карте — теперь А и Б вводятся текстом. */
+  it('sets both points from typed addresses and quotes', async () => {
+    render(<PassengerPage token="tok" />);
+    const a = await screen.findByRole('searchbox', { name: 'Адрес точки А — откуда' });
+    fireEvent.change(a, { target: { value: 'Ала-Тоо' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Площадь Ала-Тоо, Бишкек/ }));
+
+    // после выбора А поле переключается на Б
+    const b = await screen.findByRole('searchbox', { name: 'Адрес точки Б — куда' });
+    fireEvent.change(b, { target: { value: 'Asia Mall' } });
+    fireEvent.submit(b);
+    fireEvent.click(await screen.findByRole('button', { name: /Asia Mall, проспект Чуй/ }));
+
+    expect(screen.getByRole('button', { name: 'Точка А — откуда' })).toHaveTextContent('Площадь Ала-Тоо');
+    expect(screen.getByRole('button', { name: 'Точка Б — куда' })).toHaveTextContent('Asia Mall');
+    await screen.findByRole('button', { name: /Эконом/ });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Узнать цену' })).toBeEnabled());
   });
 
   it('requires both points before quoting', async () => {
@@ -150,6 +186,7 @@ describe('PassengerPage delivery', () => {
     const calls: { url: string; body?: string }[] = [];
     const catalog = { ...CATALOG, tariffs: [...CATALOG.tariffs, { ...CATALOG.tariffs[0], code: 'DELIVERY', name: 'Доставка' }] };
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (isGeocoder(url)) return geocoder(url);
       calls.push({ url, body: init?.body as string | undefined });
       if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
       if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(catalog));
@@ -163,7 +200,8 @@ describe('PassengerPage delivery', () => {
     render(<PassengerPage token="tok" />);
     fireEvent.click(await screen.findByRole('tab', { name: /Доставка/ }));
     expect(screen.queryByRole('group', { name: 'Тариф' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Площадь Ала-Тоо/ }));
+    await typeAddress('Адрес точки А — откуда', 'Ала-Тоо', /Площадь Ала-Тоо, Бишкек/);
+    await typeAddress('Адрес точки Б — куда', 'Asia Mall', /Asia Mall, проспект Чуй/);
     fireEvent.change(screen.getByLabelText('Что везём'), { target: { value: 'Ключи' } });
     fireEvent.change(screen.getByLabelText('Имя получателя'), { target: { value: 'Айгуль' } });
     fireEvent.change(screen.getByLabelText('Телефон получателя'), { target: { value: '8555' } });
@@ -185,6 +223,7 @@ describe('PassengerPage ride for someone else', () => {
     const calls: { url: string; body?: string }[] = [];
     const placed = { ...ORDER, rider: { name: 'Айша', phone: '+996555777888' }, pinRequired: true, boardingPin: '4821' };
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (isGeocoder(url)) return geocoder(url);
       calls.push({ url, body: init?.body as string | undefined });
       if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
       if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(CATALOG));
@@ -198,7 +237,8 @@ describe('PassengerPage ride for someone else', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Другой человек' }));
     expect(screen.getByRole('checkbox')).toBeChecked();   // для другого PIN обязателен
     expect(screen.getByRole('checkbox')).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: /Площадь Ала-Тоо/ }));
+    await typeAddress('Адрес точки А — откуда', 'Ала-Тоо', /Площадь Ала-Тоо, Бишкек/);
+    await typeAddress('Адрес точки Б — куда', 'Asia Mall', /Asia Mall, проспект Чуй/);
     fireEvent.change(screen.getByLabelText('Имя пассажира'), { target: { value: 'Айша' } });
     expect(screen.getByRole('button', { name: /Узнать цену/ })).toBeDisabled();   // нет телефона
     fireEvent.change(screen.getByLabelText('Телефон пассажира'), { target: { value: '+996555777888' } });
@@ -220,6 +260,7 @@ describe('PassengerPage after the ride', () => {
       guarantee: { pickupDeadline: new Date().toISOString(), discount: 12 } };
     let current: Record<string, unknown> = { ...done, status: 'IN_PROGRESS' };   // поездка идёт, потом завершится
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (isGeocoder(url)) return geocoder(url);
       if (init?.method === 'POST') {
         posts.push({ url, body: init.body as string });
         return Promise.resolve(json({ orderId: 'o1', tip: 20, currency: 'KGS' }));
@@ -253,6 +294,7 @@ describe('PassengerPage car services', () => {
       { ...t0, code: 'ROADHELP', name: 'Помощь на дороге', supplyPrice: 500, pointService: true },
       { ...t0, code: 'TOW', name: 'Эвакуатор', supplyPrice: 1000 }] };
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (isGeocoder(url)) return geocoder(url);
       calls.push({ url, body: init?.body as string | undefined });
       if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
       if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(catalog));
@@ -267,7 +309,7 @@ describe('PassengerPage car services', () => {
     fireEvent.click(await screen.findByRole('tab', { name: /Автопомощь/ }));
     fireEvent.click(screen.getByRole('button', { name: /Бензин/ }));
     expect(screen.queryByRole('button', { name: 'Точка Б — куда' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Площадь Ала-Тоо/ }));
+    await typeAddress('Адрес точки А — откуда', 'Ала-Тоо', /Площадь Ала-Тоо, Бишкек/);   // автопомощь — одна точка
     fireEvent.change(screen.getByLabelText('Марка и модель'), { target: { value: 'Honda Fit' } });
     fireEvent.change(screen.getByLabelText('Госномер'), { target: { value: '01KG 1 A' } });
     fireEvent.click(screen.getByRole('button', { name: /Узнать цену/ }));
@@ -289,6 +331,7 @@ describe('PassengerPage scheduled ride', () => {
     const at = new Date(Date.now() + 60 * 60_000);
     const placed = { ...ORDER, scheduledAt: at.toISOString(), searchFrom: new Date(at.getTime() - 15 * 60_000).toISOString() };
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (isGeocoder(url)) return geocoder(url);
       calls.push({ url, body: init?.body as string | undefined });
       if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
       if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(CATALOG));
@@ -301,7 +344,8 @@ describe('PassengerPage scheduled ride', () => {
     render(<PassengerPage token="tok" />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Ко времени' }));
     expect(screen.getByLabelText('Подать машину')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Площадь Ала-Тоо/ }));
+    await typeAddress('Адрес точки А — откуда', 'Ала-Тоо', /Площадь Ала-Тоо, Бишкек/);
+    await typeAddress('Адрес точки Б — куда', 'Asia Mall', /Asia Mall, проспект Чуй/);
     fireEvent.click(screen.getByRole('button', { name: /Узнать цену/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Заказать' }));
     await waitFor(() => expect(calls.some((c) => c.url === '/api/v1/orders')).toBe(true));

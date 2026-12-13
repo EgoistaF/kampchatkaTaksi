@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorText } from '../api/client';
 import { useRoadRoute } from '../api/roads';
+import { searchAddress, MAX_QUERY_LENGTH, type Place } from '../api/geocode';
 import type { City, ClientCar, Delivery, Order, Point, Quote, Rider, TariffCatalog } from '../api/types';
 import { IconAlert, IconBox, IconCar, IconKey, IconUser, IconLocate, IconCheck, IconChevronDown, IconExternal, IconHand, IconPin, IconRoute, IconSearch, IconX } from '../components/icons';
 import { MapView, type MapMarker } from '../components/MapView';
@@ -15,18 +16,6 @@ import { PriceAlarm } from '../components/PriceAlarm';
 import { WaitingTimer } from '../components/WaitingTimer';
 import { askNotificationPermission, notifyPassenger } from '../notify';
 import { CAR_HEADLINE, CAR_SERVICES, CAR_TARIFFS, HELP_LABEL, type CarServiceKind, DELIVERY_HEADLINE, DELIVERY_TARIFF, tariffLabel, PASSENGER_HEADLINE, STATUS_TEXT, distanceKm, isActive, money, num, passengerCanCancel, secondsLeft, time } from '../format';
-
-/** Готовые маршруты со слайдов: на защите не нужно искать точки на карте. */
-const DEMO_ROUTES: Record<string, { name: string; fromName: string; toName: string; from: Point; to: Point }> = {
-  BISHKEK: {
-    name: 'Площадь Ала-Тоо → Asia Mall', fromName: 'Площадь Ала-Тоо', toName: 'Asia Mall',
-    from: { lat: 42.8765, lon: 74.6037 }, to: { lat: 42.8559, lon: 74.586 },
-  },
-  MOSCOW: {
-    name: 'Красная площадь → Парк Горького', fromName: 'Красная площадь', toName: 'Парк Горького',
-    from: { lat: 55.7558, lon: 37.6173 }, to: { lat: 55.7299, lon: 37.6036 },
-  },
-};
 
 const HEADLINE_ICON = { search: IconSearch, hand: IconHand, car: IconCar, pin: IconPin, route: IconRoute, check: IconCheck, x: IconX };
 
@@ -140,22 +129,32 @@ export function PassengerPage({ token }: { token: string }) {
     clearQuote();
   }
 
-  function onMapClick(p: Point) {
+  /** Ставит активную точку (А или Б) — кликом по карте или найденным адресом. */
+  function placePoint(p: Point, name?: string) {
     if (orderActive) return;
     clearQuote();
     if (pointMode) {   // помощь на дороге — одна точка: где стоит машина
       setFrom(p);
-      setNames((n) => ({ ...n, from: undefined }));
+      setNames((n) => ({ ...n, from: name }));
       return;
     }
     if (picking === 'A') {
       setFrom(p);
-      setNames((n) => ({ ...n, from: undefined }));
+      setNames((n) => ({ ...n, from: name }));
       setPicking('B');
     } else {
       setTo(p);
-      setNames((n) => ({ ...n, to: undefined }));
+      setNames((n) => ({ ...n, to: name }));
     }
+  }
+
+  function onMapClick(p: Point) {
+    placePoint(p);
+  }
+
+  function onPlace(place: Place) {
+    placePoint(place.point, place.name);
+    setFocus(place.point);
   }
 
   /** «Я здесь»: точка А — текущее местоположение; город переключается сам. */
@@ -184,16 +183,6 @@ export function PassengerPage({ token }: { token: string }) {
     } finally {
       setLocating(false);
     }
-  }
-
-  function applyDemoRoute() {
-    const demo = DEMO_ROUTES[cityCode];
-    if (!demo) return;
-    setFrom(demo.from);
-    setTo(demo.to);
-    setNames({ from: demo.fromName, to: demo.toName });
-    setPicking('B');
-    clearQuote();
   }
 
   async function guard(action: () => Promise<void>) {
@@ -274,7 +263,6 @@ export function PassengerPage({ token }: { token: string }) {
     order && orderActive ? [order.from, order.to] : from && to ? [from, to] : null;
 
   const quoteSeconds = quote ? secondsLeft(quote.expiresAt, now) : 0;
-  const demo = DEMO_ROUTES[cityCode];
   const hint = orderActive ? null : !from || picking === 'A' ? 'Нажмите на карту — откуда поедем (точка А)' : !to ? 'Теперь — куда едем (точка Б)' : null;
 
   return (
@@ -334,16 +322,16 @@ export function PassengerPage({ token }: { token: string }) {
                   </button>}
                 </div>
 
+                {city && (
+                  <AddressSearch key={`${cityCode}-${pointMode || picking === 'A' ? 'A' : 'B'}`} city={city}
+                    target={pointMode || picking === 'A' ? 'A' : 'B'} onPick={onPlace} />
+                )}
+
                 <div className="row wrap">
                   <button className="chip" onClick={() => void locateMe()} disabled={locating}>
                     {locating ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <IconLocate size={16} />}
                     {locating ? 'Определяем…' : 'Я здесь'}
                   </button>
-                  {demo && (
-                    <button className="chip" onClick={applyDemoRoute}>
-                      <IconRoute size={16} /> {demo.name}
-                    </button>
-                  )}
                   {(from || to) && <button className="chip" onClick={resetRoute}>Сбросить</button>}
                 </div>
               </div>
@@ -423,6 +411,69 @@ export function PassengerPage({ token }: { token: string }) {
 }
 
 /** Цена: крупно итог, коротко факты, по раскрытию — формула со слайда. */
+/** Ввод адреса вручную: текст → варианты внутри города → точка А или Б. */
+function AddressSearch({ city, target, onPick }: { city: City; target: 'A' | 'B'; onPick: (p: Place) => void }) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<Place[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const label = target === 'A' ? 'Адрес точки А — откуда' : 'Адрес точки Б — куда';
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (searching || query.trim().length < 3) return;
+    setSearching(true);
+    setSearchError(null);
+    try {
+      setResults(await searchAddress(query, city));
+    } catch (err) {
+      setResults(null);
+      setSearchError(errorText(err));
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  function pick(p: Place) {
+    onPick(p);
+    setQuery('');
+    setResults(null);
+  }
+
+  return (
+    <form className="stack gap-8" onSubmit={(e) => void submit(e)} role="search" aria-label="Поиск адреса">
+      <div className="row" style={{ gap: 8 }}>
+        <input className="input" style={{ flex: 1, minWidth: 0 }} type="search" value={query} maxLength={MAX_QUERY_LENGTH}
+          aria-label={label} placeholder={target === 'A' ? 'Откуда: улица, дом или место' : 'Куда: улица, дом или место'}
+          onChange={(e) => { setQuery(e.target.value); setResults(null); setSearchError(null); }} />
+        <button className="btn btn-dark" type="submit" disabled={searching || query.trim().length < 3}>
+          {searching ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <IconSearch size={16} />}
+          {searching ? 'Ищем…' : 'Найти'}
+        </button>
+      </div>
+      {searchError && <div className="muted" role="alert">{searchError}</div>}
+      {results && results.length === 0 && (
+        <div className="muted" role="status">В городе {city.name} ничего не нашлось — уточните адрес или отметьте точку на карте</div>
+      )}
+      {results && results.length > 0 && (
+        <ul className="route-box" style={{ listStyle: 'none', margin: 0, padding: 0 }} aria-label="Найденные адреса">
+          {results.map((r) => (
+            <li key={`${r.point.lat},${r.point.lon}`}>
+              <button type="button" className="point-field" onClick={() => pick(r)}>
+                <span className={`point-dot ${target === 'A' ? 'a' : 'b'}`} />
+                <span className="point-text">
+                  <b>{r.name}</b>
+                  <span>{r.details}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </form>
+  );
+}
+
 function QuoteDetails({ quote, seconds, onRefresh }: { quote: Quote; seconds: number; onRefresh: () => void }) {
   const b = quote.breakdown;
   const ref = useRef<HTMLElement>(null);
