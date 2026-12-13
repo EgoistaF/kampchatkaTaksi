@@ -31,6 +31,7 @@ import org.springframework.security.oauth2.server.resource.InvalidBearerTokenExc
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.util.matcher.RegexRequestMatcher;
 import ru.taksi.config.TaksiProperties;
 
 import javax.crypto.SecretKey;
@@ -84,6 +85,11 @@ public class SecurityConfig {
                         .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**")
                         .permitAll()
                         .requestMatchers("/error").permitAll()
+                        // интерфейс (собранный React в classpath:/static): только чтение файлов страницы;
+                        // /trip/<секрет> — ссылка «поделиться поездкой», данные она берёт из /api/v1/shared/*
+                        .requestMatchers(HttpMethod.GET, "/", "/index.html", "/assets/**").permitAll()
+                        .requestMatchers(RegexRequestMatcher.regexMatcher(HttpMethod.GET, SpaController.TRIP_PATH))
+                        .permitAll()
                         // по ролям
                         .requestMatchers("/api/v1/orders", "/api/v1/orders/**").hasRole("PASSENGER")
                         .requestMatchers("/api/v1/driver/**").hasRole("DRIVER")

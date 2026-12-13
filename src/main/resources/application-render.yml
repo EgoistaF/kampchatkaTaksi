@@ -1,0 +1,21 @@
+# Профиль для Render (render.yaml): включается вместе с demo — SPRING_PROFILES_ACTIVE=demo,render.
+# Порядок важен: render идёт последним и перекрывает фиксированный секрет JWT из application-demo.yml.
+server:
+  port: ${PORT:8080}                    # порт назначает Render
+  # Клиент виден серверу только через балансировщик Render. Tomcat берёт адрес из X-Forwarded-For,
+  # лишь если соединение пришло с внутреннего адреса (10.x, 172.16/12, 192.168.x и т. п.) — иначе
+  # лимиты RATE_LIMITED считались бы по одному адресу балансировщика для всех клиентов сразу.
+  forward-headers-strategy: native
+
+spring:
+  datasource:
+    # Render отдаёт адрес базы в формате postgres://…, а JDBC нужен jdbc:postgresql://… — собираем из частей
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}
+    hikari:
+      maximum-pool-size: 5              # бесплатная база Render держит мало соединений
+
+taksi:
+  auth:
+    # Секрет генерирует Render (generateValue). Значение из application-demo.yml лежит в открытом
+    # репозитории: с ним любой подделал бы токен администратора. Без переменной сервис не стартует.
+    jwt-secret: ${TAKSI_JWT_SECRET}

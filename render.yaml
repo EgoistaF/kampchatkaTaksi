@@ -1,0 +1,34 @@
+# Render Blueprint: демо-стенд для защиты (профиль demo — демо-водители и вход в один клик).
+# Dashboard → New → Blueprint → этот репозиторий. Секреты Render создаёт сам, в git их нет.
+services:
+  - type: web
+    name: kamchatka-taxi
+    runtime: docker
+    plan: free                 # засыпает после 15 мин без запросов, первый запрос после — до ~1 мин
+    region: frankfurt
+    branch: main
+    healthCheckPath: /api/v1/cities
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: demo,render     # render последним: перекрывает секрет JWT из demo
+      - key: TAKSI_JWT_SECRET
+        generateValue: true    # случайные 256 бит
+      - key: DB_HOST
+        fromDatabase: { name: kamchatka-taxi-db, property: host }
+      - key: DB_PORT
+        fromDatabase: { name: kamchatka-taxi-db, property: port }
+      - key: DB_NAME
+        fromDatabase: { name: kamchatka-taxi-db, property: database }
+      - key: DB_USERNAME
+        fromDatabase: { name: kamchatka-taxi-db, property: user }
+      - key: DB_PASSWORD
+        fromDatabase: { name: kamchatka-taxi-db, property: password }
+
+databases:
+  - name: kamchatka-taxi-db
+    plan: free                 # бесплатная база Render удаляется через 30 дней после создания
+    region: frankfurt
+    postgresMajorVersion: "17"
+    databaseName: taxi
+    user: taxi
+    ipAllowList: []            # только внутренняя сеть Render, снаружи база недоступна

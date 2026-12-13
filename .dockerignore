@@ -1,0 +1,11 @@
+.git
+target
+frontend/node_modules
+frontend/dist
+frontend/*.tsbuildinfo
+docs
+.vscode
+.settings
+.idea
+*.log
+.env
