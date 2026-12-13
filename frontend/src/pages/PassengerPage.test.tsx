@@ -71,7 +71,7 @@ describe('PassengerPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Узнать цену' }));
 
     expect(await screen.findByText(/P = S \+ k/)).toBeInTheDocument();
-    expect(screen.getByText('Спрос k = 1')).toBeVisible();
+    expect(screen.getByText('спрос ×1')).toBeVisible();
 
     const orderButton = screen.getByRole('button', { name: 'Заказать' });
     fireEvent.click(orderButton);
@@ -81,7 +81,7 @@ describe('PassengerPage', () => {
     expect((orderCalls[0].headers as Record<string, string>).Authorization).toBe('Bearer tok');
 
     await act(async () => releaseOrder());
-    expect(await screen.findByText('Ваш заказ')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Ищем водителя' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Отменить заказ' })).toBeEnabled();
   });
 
@@ -100,7 +100,8 @@ describe('PassengerPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Asia Mall, проспект Чуй/ }));
 
     expect(screen.getByRole('button', { name: 'Точка А — откуда' })).toHaveTextContent('Площадь Ала-Тоо');
-    expect(screen.getByRole('button', { name: 'Точка Б — куда' })).toHaveTextContent('Asia Mall');
+    // Б остаётся активной: выбранный адрес виден в её поле ввода
+    expect(screen.getByRole('searchbox', { name: 'Адрес точки Б — куда' })).toHaveAttribute('placeholder', 'Asia Mall');
     await screen.findByRole('button', { name: /Эконом/ });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Узнать цену' })).toBeEnabled());
   });
@@ -134,10 +135,10 @@ describe('PassengerPage geolocation', () => {
     vi.stubGlobal('navigator', { geolocation: { getCurrentPosition: (ok: PositionCallback) =>
       ok({ coords: { latitude: 42.87, longitude: 74.6 } } as GeolocationPosition) } });
     render(<PassengerPage token="tok" />);
-    await screen.findByRole('tab', { name: 'Бишкек' });
+    await screen.findByRole('option', { name: 'Бишкек' });
     fireEvent.click(screen.getByRole('button', { name: 'Я здесь' }));
     expect(await screen.findByText('Моё местоположение')).toBeInTheDocument();
-    expect(screen.getByText('42.8700, 74.6000')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Точка А — откуда' })).toHaveAttribute('title', '42.8700, 74.6000');
   });
 
   /** Риск: точка вне зоны уходит на сервер и пользователь получает непонятную ошибку валидации. */
@@ -146,7 +147,7 @@ describe('PassengerPage geolocation', () => {
     vi.stubGlobal('navigator', { geolocation: { getCurrentPosition: (ok: PositionCallback) =>
       ok({ coords: { latitude: 43.24, longitude: 76.89 } } as GeolocationPosition) } });
     render(<PassengerPage token="tok" />);
-    await screen.findByRole('tab', { name: 'Бишкек' });
+    await screen.findByRole('option', { name: 'Бишкек' });
     const callsBefore = fetchSpy.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Я здесь' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('вне зоны обслуживания');
@@ -171,7 +172,7 @@ describe('PassengerPage arrival', () => {
     }));
     render(<PassengerPage token="tok" />);
     expect(await screen.findByText(/км · ≈/)).toBeInTheDocument();   // живое расстояние до машины
-    expect(screen.getByText('Hyundai Sonata, серебристая')).toBeInTheDocument();   // в какую машину садиться
+    expect(screen.getByText('Hyundai Sonata · серебристая')).toBeInTheDocument();   // в какую машину садиться
     expect(screen.getByLabelText('Госномер 01KG 456 ABB')).toBeInTheDocument();
     status = 'DRIVER_ARRIVED';
     expect(await screen.findByText('Машина приехала — выходите!', {}, { timeout: 4000 })).toBeInTheDocument();
@@ -234,7 +235,8 @@ describe('PassengerPage ride for someone else', () => {
       return Promise.resolve(json(placed));
     }));
     render(<PassengerPage token="tok" />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Другой человек' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Еду я/ }));   // «Кто едет» — за чипом, как в макете v2
+    fireEvent.click(screen.getByRole('tab', { name: 'Другой человек' }));
     expect(screen.getByRole('checkbox')).toBeChecked();   // для другого PIN обязателен
     expect(screen.getByRole('checkbox')).toBeDisabled();
     await typeAddress('Адрес точки А — откуда', 'Ала-Тоо', /Площадь Ала-Тоо, Бишкек/);
@@ -277,10 +279,13 @@ describe('PassengerPage after the ride', () => {
     current = done;
     expect(await screen.findByText(/Чаевые водителю/, {}, { timeout: 4000 })).toBeInTheDocument();
     expect(screen.getByText(/скидка 12 сом за счёт сервиса/)).toBeInTheDocument();   // и в итоге поездки
-    fireEvent.click(screen.getByRole('button', { name: '+20 сом' }));
-    expect(await screen.findByText(/получит водитель целиком/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '+20 сом' }));   // выбор суммы ещё ничего не отправляет
+    expect(posts).toEqual([]);
+    const confirm = screen.getByRole('button', { name: 'Оставить +20 сом и закрыть' });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);   // двойное нажатие — чаевые уходят один раз
+    await waitFor(() => expect(screen.queryByText(/Чаевые водителю/)).not.toBeInTheDocument());   // итог закрылся
     expect(posts).toEqual([{ url: '/api/v1/orders/o1/tip', body: '{"amount":20}' }]);
-    expect(screen.queryByRole('button', { name: '+50 сом' })).not.toBeInTheDocument();   // второй раз не оставить
   }, 10000);
 });
 
@@ -342,7 +347,8 @@ describe('PassengerPage scheduled ride', () => {
       return Promise.resolve(json(placed));
     }));
     render(<PassengerPage token="tok" />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Ко времени' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Сейчас/ }));   // «Когда» — за чипом
+    fireEvent.click(screen.getByRole('tab', { name: 'Ко времени' }));
     expect(screen.getByLabelText('Подать машину')).toBeInTheDocument();
     await typeAddress('Адрес точки А — откуда', 'Ала-Тоо', /Площадь Ала-Тоо, Бишкек/);
     await typeAddress('Адрес точки Б — куда', 'Asia Mall', /Asia Mall, проспект Чуй/);

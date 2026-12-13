@@ -58,7 +58,7 @@ export const PASSENGER_HEADLINE: Record<OrderStatus, { title: string; hint: stri
   SEARCHING: { title: 'Ищем водителя', hint: 'Диспетчер подбирает машину каждые 5 секунд', icon: 'search' },
   DRIVER_ASSIGNED: { title: 'Водитель найден', hint: 'Ждём, пока водитель подтвердит заказ', icon: 'hand' },
   DRIVER_EN_ROUTE: { title: 'Водитель едет к вам', hint: 'Машина на карте — следите за ней', icon: 'car' },
-  DRIVER_ARRIVED: { title: 'Водитель на месте', hint: 'Выходите — вас ждут', icon: 'pin' },
+  DRIVER_ARRIVED: { title: 'Машина на месте', hint: 'Выходите — вас ждут', icon: 'pin' },
   IN_PROGRESS: { title: 'Вы в пути', hint: 'Хорошей поездки!', icon: 'route' },
   COMPLETED: { title: 'Поездка завершена', hint: 'Спасибо, что выбрали Kampchatka Taksi', icon: 'check' },
   CANCELLED: { title: 'Заказ отменён', hint: '', icon: 'x' },

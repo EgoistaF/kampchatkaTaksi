@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, errorText, type DriverAction } from '../api/client';
 import type { City, DriverProfile, Earnings, Order, Point, Settlement } from '../api/types';
-import { IconAlert, IconInfo, IconLocate, IconSignal } from '../components/icons';
+import { IconAlert, IconInfo, IconSignal } from '../components/icons';
 import { Chat } from '../components/Chat';
 import { WaitingTimer } from '../components/WaitingTimer';
 import { ParcelCard } from '../components/ParcelCard';
 import { demoDriverPhone } from '../demo';
 import { currentPosition, useGpsTracking } from '../geo';
 import { MapView, type MapMarker } from '../components/MapView';
+import { AccountMenu, type Account } from '../components/AccountMenu';
+import { Brand } from '../components/Brand';
+import { useIsPhone } from '../components/useIsPhone';
 import { SettlementView } from '../components/SettlementView';
-import { StatusSteps } from '../components/StatusSteps';
+import { StepBars } from '../components/StepBars';
 import { usePolling } from '../components/usePolling';
 import { HELP_LABEL, COURIER_STATUS_TEXT, DRIVER_STATUS_RU, DRIVER_STATUS_TEXT, distanceKm, money, num, secondsLeft, tariffLabel } from '../format';
 
@@ -38,9 +41,12 @@ const DELIVERY_LABEL: Partial<Record<DriverAction, string>> = {
 /** Время на ответ водителя по предложению (backend: срок предложения 60 с). */
 const OFFER_SECONDS = 60;
 
+const CUR: Record<string, string> = { KGS: 'сом', RUB: '₽' };
+
 const initials = (name: string) => name.split(' ').map((w) => w[0]).slice(0, 2).join('');
 
-export function DriverPage({ token }: { token: string }) {
+export function DriverPage({ token, account }: { token: string; account?: Account }) {
+  const isPhone = useIsPhone();
   const [me, setMe] = useState<DriverProfile | null>(null);
   const [cities, setCities] = useState<City[]>([]);
   const [order, setOrder] = useState<Order | null>(null);
@@ -160,38 +166,52 @@ export function DriverPage({ token }: { token: string }) {
   const plan = order ? ACTIONS[order.status] : undefined;
 
   return (
-    <div className="map-screen">
+    <div className="map-screen driver-screen">
       <MapView city={city} markers={markers} route={order ? [order.from, order.to] : null} focus={geoFocus} />
 
+      {isPhone && (
+        <div className="map-top">
+          {account ? <AccountMenu account={account} /> : <span />}
+          {order && (
+            <span className="row" style={{ gap: 6 }}>
+              <span className="map-pill map-pill-brand"><span className="dot" /> На заказе</span>
+              <span className="map-pill">{tariffLabel(order.tariff)} · {money(order.total ?? order.price, order.currency)}</span>
+            </span>
+          )}
+        </div>
+      )}
+
       <aside className="panel" aria-label="Панель водителя">
+        {!isPhone && (
+          <div className="panel-head">
+            <Brand stacked />
+            <span className="spacer" />
+            {account && <AccountMenu account={account} className="icon-btn" />}
+          </div>
+        )}
         <div className="panel-scroll">
           {error && <div className="alert alert-error" role="alert"><IconAlert /> {error}</div>}
 
-          <div className="row" style={{ gap: 12 }}>
+          {!order && <div className="row" style={{ gap: 12 }}>
             <div className="avatar">{me ? initials(me.name) : '…'}</div>
             <div className="grow stack">
-              <h2 style={{ fontSize: 18 }}>{me?.name ?? 'Водитель'}</h2>
+              <b style={{ fontSize: 16 }}>{me?.name ?? 'Водитель'}</b>
               <span className="small muted">{city?.name ?? me?.city ?? ''} · тариф {tariffLabel(me?.tariff)}</span>
             </div>
-          </div>
+          </div>}
 
-          <div className="status-switch">
-            <div className="stack">
-              <b>{me ? DRIVER_STATUS_RU[me.status] : 'Загрузка…'}</b>
-              <span className="xs muted">
-                {me?.status === 'BUSY' ? 'Уйти с линии можно после поездки' : online ? 'Заказы приходят автоматически' : 'Выход на линию — по GPS, с того места, где вы сейчас'}
+          {!order && <div className="line-card">
+            <div className="stack grow">
+              <b>{me ? (me.status === 'FREE' ? 'На линии · свободен' : DRIVER_STATUS_RU[me.status]) : 'Загрузка…'}</b>
+              <span className="xs">
+                {me?.status === 'BUSY' ? 'Уйти с линии можно после поездки'
+                  : online ? (tracking ? 'GPS включён, координаты раз в 10 с' : 'Демо: машина стоит в точке из сценария, GPS выключен')
+                  : 'Выход на линию — по GPS, с того места, где вы сейчас'}
               </span>
             </div>
-            <button className="switch" role="switch" aria-checked={online} aria-label="На линии"
+            <button className="switch switch-lime" role="switch" aria-checked={online} aria-label="На линии"
               onClick={toggleLine} disabled={busy || !me || me.status === 'BUSY'} />
-          </div>
-
-          {online && (
-            <p className="xs muted row">
-              <IconLocate size={14} />
-              {tracking ? 'Местоположение: GPS этого устройства, обновляется каждые 10 секунд' : 'Демо-режим: машина стоит в точке из сценария, GPS выключен'}
-            </p>
-          )}
+          </div>}
 
           {isDemo && me?.status === 'OFFLINE' && here && (
             <button className="btn btn-block" onClick={demoOnline} disabled={busy}>
@@ -204,10 +224,11 @@ export function DriverPage({ token }: { token: string }) {
           {order && order.status !== 'DRIVER_ASSIGNED' && (
             <section className="stack gap-12" aria-label="Текущий заказ">
               <div className="row between">
-                <span className="eyebrow">Текущий заказ</span>
+                <span className="eyebrow">{order.status === 'DRIVER_ARRIVED' ? 'Вы на месте' : 'Текущий заказ'}</span>
                 <b className="tabular">{money(order.total ?? order.price, order.currency)}</b>
               </div>
-              <h2 style={{ fontSize: 22 }}>{(order.delivery ? COURIER_STATUS_TEXT : DRIVER_STATUS_TEXT)[order.status]}</h2>
+              <h2 className="ride-title">{(order.delivery ? COURIER_STATUS_TEXT : DRIVER_STATUS_TEXT)[order.status]}</h2>
+              <StepBars status={order.status} label={order.delivery ? COURIER_STATUS_TEXT : DRIVER_STATUS_TEXT} />
               {order.delivery && <ParcelCard delivery={order.delivery} forCourier />}
               {order.clientCar && (
                 <div className="parcel-card" aria-label="Машина клиента">
@@ -231,7 +252,6 @@ export function DriverPage({ token }: { token: string }) {
                 <p className="xs muted">В цене: платное ожидание +{money(order.waiting!.fee, order.currency)}</p>
               )}
               <Chat token={token} orderId={order.id} side="DRIVER" canWrite delivery={!!order.delivery} />
-              <StatusSteps status={order.status} forDriver delivery={!!order.delivery} />
             </section>
           )}
 
@@ -247,46 +267,60 @@ export function DriverPage({ token }: { token: string }) {
           )}
 
           {settlement && (
-            <section className="card stack gap-12" style={{ padding: 18 }} aria-label="Куда ушли деньги">
+            <section className="card-white stack gap-12" aria-label="Куда ушли деньги">
               <div className="row between">
-                <h3>Куда ушли деньги</h3>
+                <b className="card-title">Куда ушли деньги</b>
                 <button className="btn btn-ghost btn-sm" onClick={() => setSettlement(null)}>Скрыть</button>
+              </div>
+              <div className="net-hero">
+                <span className="net-hero-sum tabular">{num(settlement.driverNet)}</span>
+                <span className="net-hero-of">{CUR[settlement.currency] ?? settlement.currency} вам из {num(settlement.amount, 0)}</span>
               </div>
               <SettlementView s={settlement} />
             </section>
           )}
 
-          <section>
-            <div className="section-head"><h3>Заработок за 7 дней</h3></div>
+          {!order && <section className="card-white stack gap-8" aria-label="Заработок за 7 дней">
             {earnings && earnings.totals.length > 0 ? (
               earnings.totals.map((t) => (
-                <div key={t.currency} className="stats">
-                  <div className="stat"><div className="v tabular">{t.rides}</div><div className="k">поездок</div></div>
-                  <div className="stat"><div className="v tabular">{money(t.revenue, t.currency)}</div><div className="k">выручка</div></div>
-                  <div className="stat"><div className="v tabular" style={{ color: 'var(--green)' }}>{money(t.driverNet + (t.tips ?? 0), t.currency)}</div>
-                    <div className="k">на руки{(t.tips ?? 0) > 0 ? ` · чаевые ${money(t.tips!, t.currency)}` : ''}</div></div>
+                <div key={t.currency} className="stack gap-4">
+                  <div className="row between" style={{ alignItems: 'baseline' }}>
+                    <b className="card-title">Заработок за 7 дней</b>
+                    <span className="earn-sum tabular">{money(t.driverNet + (t.tips ?? 0), t.currency)}</span>
+                  </div>
+                  <span className="small muted">
+                    на руки · {t.rides} поездок · выручка {money(t.revenue, t.currency)}
+                    {(t.tips ?? 0) > 0 ? ` · чаевые ${money(t.tips!, t.currency)}` : ''}
+                  </span>
                 </div>
               ))
             ) : (
-              <p className="small muted">Завершённых поездок пока нет</p>
+              <>
+                <b className="card-title">Заработок за 7 дней</b>
+                <p className="small muted">Завершённых поездок пока нет</p>
+              </>
             )}
-          </section>
+          </section>}
         </div>
 
         {plan && (
           <div className="panel-footer stack gap-8">
             {plan.main.action === 'start' && order?.pinRequired && (
               <label className="field">
-                <span className="field-label">PIN посадки — спросите у пассажира</span>
-                <input className="input pin-input tabular" value={pin} inputMode="numeric" maxLength={4} autoComplete="off"
-                  placeholder="• • • •" onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))} />
+                <span className="pin-title">PIN от пассажира</span>
+                <span className="pin-entry">
+                  <input className="pin-entry-input" aria-label="PIN посадки от пассажира" value={pin} inputMode="numeric" maxLength={4} autoComplete="off"
+                    onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))} />
+                  {[0, 1, 2, 3].map((i) => <span key={i} className={i < pin.length ? 'filled' : i === pin.length ? 'cur' : ''} aria-hidden="true">{pin[i] ?? ''}</span>)}
+                </span>
+                <span className="xs muted">Попросите назвать 4 цифры. После 5 ошибок поездка блокируется.</span>
               </label>
             )}
-            <button className="btn btn-primary btn-lg btn-block" onClick={() => act(plan.main.action)} disabled={busy}>
+            <button className="btn btn-primary btn-xl btn-block" onClick={() => act(plan.main.action)} disabled={busy}>
               {(order?.delivery && DELIVERY_LABEL[plan.main.action]) || (order && CAR_LABEL[order.tariff]?.[plan.main.action]) || plan.main.label}
             </button>
             {plan.extra && (
-              <button className={`btn btn-block ${plan.extra.action === 'cancel' ? 'btn-danger' : ''}`}
+              <button className={plan.extra.action === 'cancel' ? 'btn-text-danger driver-cancel' : 'btn btn-block'}
                 onClick={() => plan.extra && act(plan.extra.action)} disabled={busy}>
                 {(order?.delivery && DELIVERY_LABEL[plan.extra.action]) || plan.extra.label}
               </button>

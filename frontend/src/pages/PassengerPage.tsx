@@ -2,10 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorText } from '../api/client';
 import { useRoadRoute } from '../api/roads';
 import { searchAddress, MAX_QUERY_LENGTH, type Place } from '../api/geocode';
-import type { City, ClientCar, Delivery, Order, Point, Quote, Rider, TariffCatalog } from '../api/types';
-import { IconAlert, IconBox, IconCar, IconKey, IconUser, IconLocate, IconCheck, IconChevronDown, IconExternal, IconHand, IconPin, IconRoute, IconSearch, IconX } from '../components/icons';
+import type { City, ClientCar, Delivery, Order, Point, Quote, Rider, Tariff, TariffCatalog } from '../api/types';
+import { IconAlert, IconBox, IconCar, IconKey, IconUser, IconLocate, IconCheck, IconChevronDown, IconExternal, IconPin, IconSearch, IconX, IconClock, IconChat, IconHistory, IconCalendar, IconSliders, IconSwap, IconReceipt, IconShare, IconHeart, IconShield, IconBell } from '../components/icons';
 import { MapView, type MapMarker } from '../components/MapView';
-import { StatusSteps } from '../components/StatusSteps';
 import { usePolling } from '../components/usePolling';
 import { demoDriverPhone, driverScreenUrl } from '../demo';
 import { cityAt, currentPosition } from '../geo';
@@ -15,13 +14,25 @@ import { FairReceipt } from '../components/FairReceipt';
 import { PriceAlarm } from '../components/PriceAlarm';
 import { WaitingTimer } from '../components/WaitingTimer';
 import { askNotificationPermission, notifyPassenger } from '../notify';
-import { CAR_HEADLINE, CAR_SERVICES, CAR_TARIFFS, HELP_LABEL, type CarServiceKind, DELIVERY_HEADLINE, DELIVERY_TARIFF, tariffLabel, PASSENGER_HEADLINE, STATUS_TEXT, distanceKm, isActive, money, num, passengerCanCancel, secondsLeft, time } from '../format';
+import { AccountMenu, type Account } from '../components/AccountMenu';
+import { Brand } from '../components/Brand';
+import { Plate } from '../components/Plate';
+import { StepBars } from '../components/StepBars';
+import { useIsPhone } from '../components/useIsPhone';
+import { CAR_HEADLINE, CAR_SERVICES, CAR_TARIFFS, HELP_LABEL, type CarServiceKind, DELIVERY_HEADLINE, DELIVERY_TARIFF, tariffLabel, PASSENGER_HEADLINE, STATUS_TEXT, distanceKm, isActive, money, num, passengerCanCancel, secondsLeft } from '../format';
 
-const HEADLINE_ICON = { search: IconSearch, hand: IconHand, car: IconCar, pin: IconPin, route: IconRoute, check: IconCheck, x: IconX };
 
 const coords = (p: Point) => `${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}`;
 
-export function PassengerPage({ token }: { token: string }) {
+const CURRENCY_SHORT: Record<string, string> = { KGS: 'сом', RUB: '₽' };
+
+export function PassengerPage({ token, account }: { token: string; account?: Account }) {
+  const isPhone = useIsPhone();
+  /** Раскрытый чип под адресами: когда, кто едет, пожелания (макет v2 — компактный лист). */
+  const [extra, setExtra] = useState<'when' | 'who' | 'options' | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  /** «На карте»: лист сворачивается, чтобы точку можно было поставить пальцем. */
+  const [collapsed, setCollapsed] = useState(false);
   const [cities, setCities] = useState<City[]>([]);
   const [cityCode, setCityCode] = useState('BISHKEK');
   const [catalog, setCatalog] = useState<TariffCatalog | null>(null);
@@ -150,6 +161,16 @@ export function PassengerPage({ token }: { token: string }) {
 
   function onMapClick(p: Point) {
     placePoint(p);
+    setCollapsed(false);
+  }
+
+  /** ⇅ — поменять точки А и Б местами. */
+  function swapPoints() {
+    if (!from || !to) return;
+    setFrom(to);
+    setTo(from);
+    setNames((n) => ({ from: n.to, to: n.from }));
+    clearQuote();
   }
 
   function onPlace(place: Place) {
@@ -246,6 +267,7 @@ export function PassengerPage({ token }: { token: string }) {
   function newOrder() {
     setOrder(null);
     resetRoute();
+    setShowHistory(false);
   }
 
   const markers = useMemo(() => {
@@ -263,144 +285,211 @@ export function PassengerPage({ token }: { token: string }) {
     order && orderActive ? [order.from, order.to] : from && to ? [from, to] : null;
 
   const quoteSeconds = quote ? secondsLeft(quote.expiresAt, now) : 0;
-  const hint = orderActive ? null : !from || picking === 'A' ? 'Нажмите на карту — откуда поедем (точка А)' : !to ? 'Теперь — куда едем (точка Б)' : null;
+  const view: 'ride' | 'done' | 'history' | 'price' | 'order' =
+    order && orderActive ? 'ride' : order ? 'done' : showHistory ? 'history' : quote && isPhone ? 'price' : 'order';
+  const hint = view !== 'order' ? null : !from || picking === 'A' ? 'Нажмите на карту — откуда поедем (точка А)' : !to && !pointMode ? 'Теперь — куда едем (точка Б)' : null;
+  const taxiMode = !isDelivery && !isAuto;
+  const curTariff = catalog?.tariffs.find((t) => t.code === (isAuto ? autoTariff : isDelivery ? DELIVERY_TARIFF : tariff)) ?? null;
+  const road = useRoadRoute(!isPhone && from && to ? [from, to] : null);
+  const canQuote = !(!from || (!to && !pointMode) || (isAuto ? !carOk : isDelivery ? !parcelOk : !tariff || !riderOk || !whenOk(when)) || busy);
+
+  const citySelect = (
+    <label className={isPhone ? 'city-pill fab-pill' : 'city-pill'}>
+      <select aria-label="Город" value={cityCode} onChange={(e) => { setCityCode(e.target.value); resetRoute(); }}>
+        {cities.map((c) => <option key={c.code} value={c.code}>{c.name}{isPhone ? ` · ${CURRENCY_SHORT[c.currency] ?? c.currency}` : ''}</option>)}
+      </select>
+      <IconChevronDown size={16} />
+    </label>
+  );
+  const historyButton = (
+    <button className={isPhone ? 'fab' : 'icon-btn'} aria-label="История заказов" onClick={() => { setShowHistory(true); clearQuote(); }}>
+      <IconHistory size={20} />
+    </button>
+  );
+
+  const orderButton = quote && (
+    <button className="btn btn-primary btn-xl btn-block" onClick={placeOrder} disabled={busy || quoteSeconds === 0}
+      aria-label={quoteSeconds === 0 ? 'Цена устарела — запросите снова' : 'Заказать'}>
+      {busy ? <><span className="spinner" /> Заказываем…</> : quoteSeconds === 0 ? 'Цена устарела — запросите снова' : <>Заказать · {money(quote.total, quote.currency)}</>}
+    </button>
+  );
 
   return (
-    <div className="map-screen">
+    <div className={`map-screen view-${view}${collapsed ? ' sheet-collapsed' : ''}`}>
       <MapView city={city} markers={markers} route={routeLine} onClick={onMapClick} focus={focus} />
-      {hint && <div className="map-hint">{hint}</div>}
 
-      <aside className="panel" aria-label="Заказ такси">
-        {order && orderActive ? (
-          <ActiveRide token={token} order={order} busy={busy} error={error} onCancel={cancel} />
+      {isPhone && (view === 'order' || view === 'price') && (
+        <div className="map-top">
+          {account ? <AccountMenu account={account} /> : <span />}
+          {citySelect}
+          {historyButton}
+        </div>
+      )}
+      {isPhone && view === 'order' && !collapsed && (
+        <button className="fab map-locate" aria-label="Определить, где я" onClick={() => void locateMe()} disabled={locating}>
+          {locating ? <span className="spinner" style={{ width: 16, height: 16 }} /> : <IconLocate size={20} />}
+        </button>
+      )}
+      {hint && <div className="map-hint">{hint}</div>}
+      {!isPhone && (view === 'order' || view === 'price') && from && to && (road || quote) && (
+        <div className="map-chip">
+          {road ? `${num(road.km, 1)} км · ~${num(road.minutes, 0)} мин · по дорогам` : `${num(quote!.distanceKm, 1)} км · ~${num(quote!.durationMin, 0)} мин`}
+        </div>
+      )}
+      {!isPhone && view === 'order' && (
+        <button className="fab fab-sq map-locate-desk" aria-label="Определить, где я" onClick={() => void locateMe()} disabled={locating}>
+          {locating ? <span className="spinner" style={{ width: 16, height: 16 }} /> : <IconLocate size={20} />}
+        </button>
+      )}
+      {order && orderActive && order.status === 'DRIVER_ARRIVED' && <ArrivedBanner order={order} />}
+      {view === 'price' && <div className="sheet-dim" onClick={clearQuote} aria-hidden="true" />}
+
+      <aside className={`panel panel-${view}`} aria-label="Заказ такси">
+        {!isPhone && (
+          <div className="panel-head">
+            <Brand stacked />
+            <span className="spacer" />
+            {view !== 'ride' && citySelect}
+            {historyButton}
+            {account && <AccountMenu account={account} className="icon-btn" />}
+          </div>
+        )}
+
+        {view === 'ride' && order ? (
+          <ActiveRide token={token} order={order} busy={busy} error={error} onCancel={cancel} names={names} />
+        ) : view === 'done' && order ? (
+          <FinishedRide token={token} order={order} history={history} onNew={newOrder} onHistory={() => { newOrder(); setShowHistory(true); }} />
+        ) : view === 'history' ? (
+          <HistoryView items={history} onBack={() => setShowHistory(false)} />
+        ) : view === 'price' && quote ? (
+          <>
+            <div className="panel-scroll">
+              <div className="price-head">
+                <button className="icon-btn icon-btn-soft" aria-label="Назад к маршруту" onClick={clearQuote}><IconX size={18} /></button>
+                <div className="stack grow">
+                  <b>{tariffLabel(quote.tariff)} · {num(quote.distanceKm, 1)} км · ~{num(quote.durationMin, 0)} мин</b>
+                  <span className="small muted">{names.from ?? 'Точка А'}{to ? ` → ${names.to ?? 'Точка Б'}` : ''}</span>
+                </div>
+              </div>
+              {error && <div className="alert alert-error" role="alert"><IconAlert /> {error}</div>}
+              <PriceBody quote={quote} seconds={quoteSeconds} tariff={curTariff} onRefresh={getQuote} />
+            </div>
+            <div className="panel-footer">
+              {orderButton}
+              {quoteSeconds === 0 && <button className="btn btn-ghost btn-block" style={{ marginTop: 8 }} onClick={getQuote} disabled={busy}>Обновить цену</button>}
+            </div>
+          </>
+        ) : collapsed ? (
+          <div className="panel-scroll">
+            <div className="row between">
+              <b>{picking === 'A' || pointMode ? 'Нажмите на карту — точка А' : 'Нажмите на карту — точка Б'}</b>
+              <button className="btn btn-sm" onClick={() => setCollapsed(false)}>Готово</button>
+            </div>
+          </div>
         ) : (
           <>
             <div className="panel-scroll">
               {error && <div className="alert alert-error" role="alert"><IconAlert /> {error}</div>}
 
-              {order && !orderActive && (
-                <FinishedRide token={token} order={order} onNew={newOrder} />
-              )}
-
               {(hasDelivery || hasAuto) && (
                 <div className="seg mode-switch" role="tablist" aria-label="Что заказываем">
-                  <button role="tab" aria-selected={!isDelivery} onClick={() => switchMode('taxi')}><IconCar size={16} /> Такси</button>
-                  {hasDelivery && <button role="tab" aria-selected={isDelivery} onClick={() => switchMode('delivery')}><IconBox size={16} /> Доставка</button>}
-                  {hasAuto && <button role="tab" aria-selected={isAuto} onClick={() => switchMode('auto')}><IconKey size={16} /> Автопомощь</button>}
+                  <button role="tab" aria-selected={!isDelivery && !isAuto} onClick={() => switchMode('taxi')}>Такси</button>
+                  {hasDelivery && <button role="tab" aria-selected={isDelivery} onClick={() => switchMode('delivery')}>Доставка</button>}
+                  {hasAuto && <button role="tab" aria-selected={isAuto} onClick={() => switchMode('auto')}>Автопомощь</button>}
                 </div>
               )}
 
-              <div className="stack gap-12">
-                <div className="row between">
-                  <h2 className="panel-title">{isAuto ? 'Автопомощь' : isDelivery ? 'Что и куда везём?' : 'Куда едем?'}</h2>
-                  <div className="seg" role="tablist" aria-label="Город">
-                    {cities.map((c) => (
-                      <button key={c.code} role="tab" aria-selected={c.code === cityCode}
-                        onClick={() => { setCityCode(c.code); resetRoute(); }}>
-                        {c.name}
+              {city && (
+                <RouteBox key={`${cityCode}-${pointMode || picking === 'A' ? 'A' : 'B'}`} city={city}
+                  active={pointMode || picking === 'A' ? 'A' : 'B'} pointMode={pointMode} onActivate={setPicking} onPick={onPlace}
+                  onSwap={from && to && !pointMode ? swapPoints : undefined}
+                  a={{ label: isAuto ? (service === 'TOW' ? 'Откуда забрать машину' : 'Где ваша машина') : isDelivery ? 'Откуда забрать' : 'Откуда',
+                    value: from ? names.from ?? `Точка на карте · ${coords(from)}` : null, empty: 'нажмите на карту или введите адрес', coords: from ? coords(from) : undefined }}
+                  b={{ label: isAuto ? 'Куда отвезти' : isDelivery ? 'Куда доставить' : 'Куда',
+                    value: to ? names.to ?? `Точка на карте · ${coords(to)}` : null, empty: from ? 'нажмите на карту или введите адрес' : 'сначала выберите точку А', coords: to ? coords(to) : undefined }} />
+              )}
+
+              <div className="chips-scroll">
+                {isPhone && <button className="chip" onClick={() => setCollapsed(true)}><IconPin size={16} /> На карте</button>}
+                <button className="chip" onClick={() => void locateMe()} disabled={locating}>
+                  {locating ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <IconLocate size={16} />}
+                  {locating ? 'Определяем…' : 'Я здесь'}
+                </button>
+                {taxiMode && (
+                  <>
+                    <button className="chip" aria-expanded={extra === 'when'} onClick={() => setExtra(extra === 'when' ? null : 'when')}>
+                      <IconCalendar size={16} /> {when ? clock(new Date(when).toISOString()) : 'Сейчас'}
+                    </button>
+                    <button className="chip" aria-expanded={extra === 'who'} onClick={() => setExtra(extra === 'who' ? null : 'who')}>
+                      <IconUser size={16} /> {rider ? `Едет: ${rider.name.trim() || 'другой'}` : 'Еду я'}
+                    </button>
+                    {catalog && catalog.options.length > 0 && (
+                      <button className="chip" aria-expanded={extra === 'options'} onClick={() => setExtra(extra === 'options' ? null : 'options')}>
+                        <IconSliders size={16} /> Пожелания{options.length > 0 ? ` · ${options.length}` : ''}
                       </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="route-box">
-                  <button className={`point-field ${picking === 'A' ? 'active' : ''}`} onClick={() => setPicking('A')}
-                    aria-label="Точка А — откуда">
-                    <span className="point-dot a" />
-                    <span className="point-text">
-                      <b>{from ? names.from ?? 'Точка на карте' : isAuto ? (service === 'TOW' ? 'Откуда забрать машину' : 'Где ваша машина') : isDelivery ? 'Откуда забрать' : 'Откуда'}</b>
-                      <span>{from ? coords(from) : 'нажмите на карту'}</span>
-                    </span>
-                  </button>
-                  {!pointMode && <button className={`point-field ${picking === 'B' ? 'active' : ''}`} onClick={() => setPicking('B')}
-                    aria-label="Точка Б — куда">
-                    <span className="point-dot b" />
-                    <span className="point-text">
-                      <b>{to ? names.to ?? 'Точка на карте' : isAuto ? (service === 'TOW' ? 'Куда отвезти' : 'Куда едем') : isDelivery ? 'Куда доставить' : 'Куда'}</b>
-                      <span>{to ? coords(to) : from ? 'нажмите на карту' : 'сначала выберите точку А'}</span>
-                    </span>
-                  </button>}
-                </div>
-
-                {city && (
-                  <AddressSearch key={`${cityCode}-${pointMode || picking === 'A' ? 'A' : 'B'}`} city={city}
-                    target={pointMode || picking === 'A' ? 'A' : 'B'} onPick={onPlace} />
+                    )}
+                  </>
                 )}
-
-                <div className="row wrap">
-                  <button className="chip" onClick={() => void locateMe()} disabled={locating}>
-                    {locating ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <IconLocate size={16} />}
-                    {locating ? 'Определяем…' : 'Я здесь'}
-                  </button>
-                  {(from || to) && <button className="chip" onClick={resetRoute}>Сбросить</button>}
-                </div>
+                {(from || to) && <button className="chip" onClick={resetRoute}><IconX size={16} /> Сбросить</button>}
               </div>
 
+              {taxiMode && extra === 'when' && <WhenPicker value={when} onChange={setWhen} />}
+              {taxiMode && extra === 'who' && (
+                <WhoRides rider={rider} withPin={withPin} onRider={(r) => { setRider(r); }} onPin={setWithPin} />
+              )}
+              {taxiMode && extra === 'options' && catalog && (
+                <div className="chips-wrap" role="group" aria-label="Пожелания">
+                  {catalog.options.map((o) => (
+                    <button key={o.code} className="chip" aria-pressed={options.includes(o.code)}
+                      onClick={() => {
+                        clearQuote();
+                        setOptions((cur) => (cur.includes(o.code) ? cur.filter((x) => x !== o.code) : [...cur, o.code]));
+                      }}>
+                      {o.name} · +{money(o.price, o.currency)}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {isAuto ? (
-                <CarServiceForm service={service} onService={(s) => { setService(s); clearQuote(); }}
+                <CarServiceForm service={service} onService={(sv) => { setService(sv); clearQuote(); }}
                   car={clientCar} onCar={(c) => { setClientCar(c); clearQuote(); }} catalog={catalog} />
               ) : isDelivery ? (
-                <ParcelForm value={parcel} onChange={(p) => { setParcel(p); clearQuote(); }} catalog={catalog} />
+                <ParcelForm value={parcel} onChange={(pp) => { setParcel(pp); clearQuote(); }} catalog={catalog} />
               ) : (
-              <div>
-                <div className="section-head"><h3>Тариф</h3></div>
-                <div className="tariffs" role="group" aria-label="Тариф">
+                <div className="tariffs tariffs-v2" role="group" aria-label="Тариф">
                   {[...(catalog?.tariffs ?? [])].filter((t) => t.code !== DELIVERY_TARIFF && !CAR_TARIFFS.has(t.code)).sort((x, y) => x.supplyPrice - y.supplyPrice).map((t) => (
                     <button key={t.code} className="tariff" aria-pressed={t.code === tariff}
                       onClick={() => { setTariff(t.code); clearQuote(); }}>
-                      <IconCar className="tariff-icon" size={24} />
-                      <b>{t.name}</b>
-                      <span className="xs muted">
-                        подача {money(t.supplyPrice, t.currency)} · {money(t.pricePerKm, t.currency)}/км
+                      <IconCar className="tariff-icon" size={20} />
+                      <span className="tariff-text">
+                        <b>{t.name}</b>
+                        <span className="tariff-sub">{quote && quote.tariff === t.code && quote.pickup ? `подача ${num(quote.pickup.etaMin, 0)} мин` : `${money(t.pricePerKm, t.currency)}/км`}</span>
+                      </span>
+                      <span className="tariff-price tabular">
+                        {quote && quote.tariff === t.code ? money(quote.total, quote.currency) : `от ${money(t.supplyPrice, t.currency)}`}
                       </span>
                     </button>
                   ))}
                 </div>
-              </div>
               )}
 
-              {!isDelivery && !isAuto && catalog && catalog.options.length > 0 && (
-                <div>
-                  <div className="section-head"><h3>Пожелания</h3></div>
-                  <div className="row wrap">
-                    {catalog.options.map((o) => (
-                      <button key={o.code} className="chip" aria-pressed={options.includes(o.code)}
-                        onClick={() => {
-                          clearQuote();
-                          setOptions((cur) => (cur.includes(o.code) ? cur.filter((x) => x !== o.code) : [...cur, o.code]));
-                        }}>
-                        {o.name} · +{money(o.price, o.currency)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {!isDelivery && !isAuto && <WhenPicker value={when} onChange={setWhen} />}
-
-              {!isDelivery && !isAuto && (
-                <WhoRides rider={rider} withPin={withPin}
-                  onRider={(r) => { setRider(r); }} onPin={setWithPin} />
-              )}
-
-              {quote && <QuoteDetails quote={quote} seconds={quoteSeconds} onRefresh={getQuote} />}
-
-              <History items={history} />
+              {quote && !isPhone && <PriceBody quote={quote} seconds={quoteSeconds} tariff={curTariff} onRefresh={getQuote} compact />}
             </div>
 
             <div className="panel-footer">
               {quote ? (
-                <button className="btn btn-primary btn-lg btn-block" onClick={placeOrder} disabled={busy || quoteSeconds === 0}
-                  aria-label={quoteSeconds === 0 ? 'Цена устарела — запросите снова' : 'Заказать'}>
-                  {quoteSeconds === 0 ? 'Цена устарела — запросите снова' : <>Заказать · {money(quote.total, quote.currency)}</>}
-                </button>
+                <>
+                  {orderButton}
+                  {quoteSeconds === 0 && <button className="btn btn-ghost btn-block" style={{ marginTop: 8 }} onClick={getQuote} disabled={busy}>Обновить цену</button>}
+                </>
               ) : (
-                <button className="btn btn-dark btn-lg btn-block" onClick={getQuote} disabled={!from || (!to && !pointMode) || (isAuto ? !carOk : isDelivery ? !parcelOk : !tariff || !riderOk || !whenOk(when)) || busy}>
-                  {busy ? <span className="spinner" /> : null} Узнать цену
-                </button>
-              )}
-              {quote && quoteSeconds === 0 && (
-                <button className="btn btn-ghost btn-block" style={{ marginTop: 8 }} onClick={getQuote} disabled={busy}>Обновить цену</button>
+                <>
+                  <button className="btn btn-primary btn-xl btn-block" onClick={getQuote} disabled={!canQuote}>
+                    {busy ? <span className="spinner" /> : null} Узнать цену
+                  </button>
+                  {!busy && !canQuote && from && !to && !pointMode && <p className="xs muted center" style={{ marginTop: 6 }}>Укажите точку Б адресом или на карте</p>}
+                </>
               )}
             </div>
           </>
@@ -410,14 +499,20 @@ export function PassengerPage({ token }: { token: string }) {
   );
 }
 
-/** Цена: крупно итог, коротко факты, по раскрытию — формула со слайда. */
-/** Ввод адреса вручную: текст → варианты внутри города → точка А или Б. */
-function AddressSearch({ city, target, onPick }: { city: City; target: 'A' | 'B'; onPick: (p: Place) => void }) {
+interface RoutePoint { label: string; value: string | null; empty: string; coords?: string }
+
+/**
+ * Точки А и Б одним блоком, как в макете v2: активная точка — поле ввода адреса с «Найти»,
+ * другая — кнопка, которая делает её активной. Найденные варианты — списком под блоком.
+ */
+function RouteBox({ city, active, pointMode, a, b, onActivate, onPick, onSwap }: {
+  city: City; active: 'A' | 'B'; pointMode: boolean; a: RoutePoint; b: RoutePoint;
+  onActivate: (p: 'A' | 'B') => void; onPick: (p: Place) => void; onSwap?: () => void;
+}) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Place[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const label = target === 'A' ? 'Адрес точки А — откуда' : 'Адрес точки Б — куда';
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -440,27 +535,57 @@ function AddressSearch({ city, target, onPick }: { city: City; target: 'A' | 'B'
     setResults(null);
   }
 
-  return (
-    <form className="stack gap-8" onSubmit={(e) => void submit(e)} role="search" aria-label="Поиск адреса">
-      <div className="row" style={{ gap: 8 }}>
-        <input className="input" style={{ flex: 1, minWidth: 0 }} type="search" value={query} maxLength={MAX_QUERY_LENGTH}
-          aria-label={label} placeholder={target === 'A' ? 'Откуда: улица, дом или место' : 'Куда: улица, дом или место'}
-          onChange={(e) => { setQuery(e.target.value); setResults(null); setSearchError(null); }} />
-        <button className="btn btn-dark" type="submit" disabled={searching || query.trim().length < 3}>
+  const row = (id: 'A' | 'B', pt: RoutePoint) => {
+    const dot = <span className={`point-dot ${id === 'A' ? 'a' : 'b'}`} />;
+    if (id !== active) {
+      return (
+        <div className="point-row-wrap">
+          <button type="button" className="point-row" onClick={() => onActivate(id)} title={pt.coords}
+            aria-label={id === 'A' ? 'Точка А — откуда' : 'Точка Б — куда'}>
+            {dot}
+            <span className="point-text">
+              <span className="point-label">{pt.label}</span>
+              <b className={pt.value ? '' : 'muted'}>{pt.value ?? pt.empty}</b>
+            </span>
+          </button>
+          {onSwap && <button type="button" className="icon-btn swap-btn" aria-label="Поменять А и Б местами" onClick={onSwap}><IconSwap size={18} /></button>}
+        </div>
+      );
+    }
+    return (
+      <div className="point-row active">
+        {dot}
+        <label className="point-text">
+          <span className="point-label">{pt.label}</span>
+          <input type="search" className="point-input" value={query} maxLength={MAX_QUERY_LENGTH}
+            aria-label={id === 'A' ? 'Адрес точки А — откуда' : 'Адрес точки Б — куда'}
+            placeholder={pt.value ?? 'улица, дом или место'}
+            onChange={(e) => { setQuery(e.target.value); setResults(null); setSearchError(null); }} />
+        </label>
+        <button className="btn btn-dark btn-find" type="submit" disabled={searching || query.trim().length < 3}>
           {searching ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <IconSearch size={16} />}
           {searching ? 'Ищем…' : 'Найти'}
         </button>
       </div>
-      {searchError && <div className="muted" role="alert">{searchError}</div>}
+    );
+  };
+
+  return (
+    <form className="stack gap-8" onSubmit={(e) => void submit(e)} role="search" aria-label="Поиск адреса">
+      <div className="route-box">
+        {row('A', a)}
+        {!pointMode && row('B', b)}
+      </div>
+      {searchError && <div className="muted small" role="alert">{searchError}</div>}
       {results && results.length === 0 && (
-        <div className="muted" role="status">В городе {city.name} ничего не нашлось — уточните адрес или отметьте точку на карте</div>
+        <div className="muted small" role="status">В городе {city.name} ничего не нашлось — уточните адрес или отметьте точку на карте</div>
       )}
       {results && results.length > 0 && (
-        <ul className="route-box" style={{ listStyle: 'none', margin: 0, padding: 0 }} aria-label="Найденные адреса">
+        <ul className="route-box results" aria-label="Найденные адреса">
           {results.map((r) => (
             <li key={`${r.point.lat},${r.point.lon}`}>
-              <button type="button" className="point-field" onClick={() => pick(r)}>
-                <span className={`point-dot ${target === 'A' ? 'a' : 'b'}`} />
+              <button type="button" className="point-row" onClick={() => pick(r)}>
+                <IconPin size={18} />
                 <span className="point-text">
                   <b>{r.name}</b>
                   <span>{r.details}</span>
@@ -474,75 +599,76 @@ function AddressSearch({ city, target, onPick }: { city: City; target: 'A' | 'B'
   );
 }
 
-function QuoteDetails({ quote, seconds, onRefresh }: { quote: Quote; seconds: number; onRefresh: () => void }) {
+/** Цена, как в макете v2: крупно итог, спрос и подача, таймер; формула со слайда и прозрачный чек. */
+function PriceBody({ quote, seconds, tariff, onRefresh, compact = false }: {
+  quote: Quote; seconds: number; tariff: Tariff | null; onRefresh: () => void; compact?: boolean;
+}) {
   const b = quote.breakdown;
   const ref = useRef<HTMLElement>(null);
   // новая цена — сразу показать её, а не оставлять под тарифами (scrollIntoView нет в jsdom)
   useEffect(() => {
-    ref.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-  }, [quote.id]);
-  const surgeBadge = quote.surge.k > 1 ? 'badge-amber' : 'badge-green';
-  const road = useRoadRoute([quote.from, quote.to]);
+    if (compact) ref.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });   // на телефоне лист цены и так открыт сверху
+  }, [quote.id, compact]);
+  const road = useRoadRoute(quote.to ? [quote.from, quote.to] : null);
+  const ttl = Math.max(1, Date.parse(quote.expiresAt) - Date.parse(quote.createdAt)) / 1000;
+  const mm = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const k = num(quote.surge.k);
   return (
-    <section ref={ref} className="card stack gap-16" aria-label="Цена поездки" style={{ padding: 18 }}>
-      <div className="price-hero">
-        <div className="stack gap-4">
-          <span className="eyebrow">Цена поездки</span>
-          <span className="price-big tabular">{money(quote.total, quote.currency)}</span>
-        </div>
-        <span className={`badge ${surgeBadge}`} title="Коэффициент спроса: заявки / свободные машины">
-          Спрос k = {num(quote.surge.k)}
-        </span>
-      </div>
-
-      <div className="facts-grid">
-        <div className="fact"><div className="v tabular">{num(quote.distanceKm, 1)} км</div><div className="k">маршрут</div></div>
-        <div className="fact"><div className="v tabular">{num(quote.durationMin, 0)} мин</div><div className="k">в пути</div></div>
-        <div className="fact">
-          <div className="v tabular">{quote.pickup ? `${num(quote.pickup.etaMin, 0)} мин` : '—'}</div>
-          <div className="k">{quote.pickup ? 'подача' : 'нет машин рядом'}</div>
-        </div>
-      </div>
-
-      <PriceAlarm quote={quote} onCheaper={onRefresh} />
-
-      <FairReceipt quote={quote} />
-
-      <details className="disclosure">
-        <summary>Как посчитана цена <IconChevronDown size={18} /></summary>
-        <div className="stack gap-12" style={{ marginTop: 12 }}>
-          <table className="breakdown">
-            <tbody>
-              <tr><td>Подача S</td><td>{money(b.supply, quote.currency)}</td></tr>
-              {b.longPickupFee > 0 && <tr><td>Дальняя подача</td><td>{money(b.longPickupFee, quote.currency)}</td></tr>}
-              <tr><td>Поездка k × (время + расстояние)</td><td>{money(b.ride, quote.currency)}</td></tr>
-              <tr><td>Пожелания O</td><td>{money(b.options, quote.currency)}</td></tr>
-              <tr className="sum"><td>Итого (округлено)</td><td>{money(quote.total, quote.currency)}</td></tr>
-            </tbody>
-          </table>
-          <div className="formula">
-            P = S + k × (c<sub>t</sub>×T + c<sub>d</sub>×D) + O = {num(b.supply)}
-            {b.longPickupFee > 0 && <> + {num(b.longPickupFee)}</>} + {num(b.ride)} + {num(b.options)} = {num(b.totalExact)} → <b>{num(quote.total, 0)}</b>
+    <section ref={ref} className={compact ? 'price-card stack gap-12' : 'price-body stack gap-14'} aria-label="Цена поездки">
+      <div className="price-top">
+        <div className="stack gap-8">
+          <span className={`price-big tabular${seconds === 0 ? ' price-stale' : ''}`}>{money(quote.total, quote.currency)}</span>
+          <div className="row wrap" style={{ gap: 6 }}>
+            <span className={quote.surge.k > 1 ? 'tag tag-lime' : 'tag'} title="Коэффициент спроса: заявки / свободные машины">спрос ×{k}</span>
+            <span className="tag">{quote.pickup ? `подача ${num(quote.pickup.etaMin, 0)} мин` : 'нет машин рядом'}</span>
           </div>
-          <p className="xs muted">
-            k = {num(quote.surge.k)}: заявок рядом {quote.surge.pins}, свободных машин {quote.surge.freeCars}.
-          </p>
-          <p className="xs muted">
-            Расстояние в цене — по модели: прямая × 1,3 = {num(quote.distanceKm, 1)} км.
-            {road && <> Линия на карте — по дорогам OpenStreetMap: {num(road.km, 1)} км.</>}
-          </p>
         </div>
+        <div className="price-ttl" style={{ color: seconds > 30 ? undefined : 'var(--red)' }}>
+          <span className="xs"><IconClock size={14} /> {seconds > 0 ? 'цена держится' : 'цена устарела'}</span>
+          <b className="tabular">{mm}</b>
+          <span className="ttl-bar"><span style={{ width: `${Math.min(100, (seconds / ttl) * 100)}%` }} /></span>
+        </div>
+      </div>
+
+      <details className="formula-box" open={!compact}>
+        <summary>Как считается цена</summary>
+        <div className="formula">
+          <span className="muted">P = S + k × (c_t × T + c_d × D) + O</span>
+          {tariff && (
+            <span>= {num(b.supply)} + {k} × ({num(tariff.pricePerMin)} × {num(quote.durationMin, 1)} + {num(tariff.pricePerKm)} × {num(quote.distanceKm, 1)}){b.longPickupFee > 0 && <> + {num(b.longPickupFee)}</>} + {num(b.options)}</span>
+          )}
+          <b>= {num(b.supply)}{b.longPickupFee > 0 && <> + {num(b.longPickupFee)}</>} + {num(b.ride)} + {num(b.options)} = {num(b.totalExact)} → {money(quote.total, quote.currency)}</b>
+        </div>
+        <p className="xs muted" style={{ marginTop: 8 }}>
+          k = {k}: заявок рядом {quote.surge.pins}, свободных машин {quote.surge.freeCars}.
+          Расстояние в цене — прямая × 1,3 = {num(quote.distanceKm, 1)} км{road && <>; по дорогам {num(road.km, 1)} км</>}.
+        </p>
       </details>
 
-      <p className="xs muted row"><span className="dot" style={{ color: seconds > 30 ? 'var(--green)' : 'var(--red)' }} />
-        Цена зафиксирована ещё {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
-      </p>
+      <FairReceipt quote={quote} />
+      <PriceAlarm quote={quote} onCheaper={onRefresh} />
     </section>
   );
 }
 
-/** Поездка в процессе: статус крупно, шаги, водитель, отмена. */
-function ActiveRide({ token, order, busy, error, onCancel }: { token: string; order: Order; busy: boolean; error: string | null; onCancel: () => void }) {
+/** Плашка над картой, когда машина подъехала (макет v2): её видно, даже если лист свёрнут. */
+function ArrivedBanner({ order }: { order: Order }) {
+  const car = order.driver?.car;
+  return (
+    <div className="arrived-banner" role="status">
+      <span className="arrived-icon"><IconBell size={20} /></span>
+      <span className="stack">
+        <b>{order.delivery ? 'Курьер приехал — передайте посылку' : 'Машина приехала — выходите!'}</b>
+        {car && <span className="small">{[car.color, car.model].filter(Boolean).join(' ')}{car.plate ? ` · ${car.plate}` : ''}</span>}
+      </span>
+    </div>
+  );
+}
+
+/** Поездка в процессе (макет v2): статус крупно, полоски шагов, машина и PIN, действия плитками. */
+function ActiveRide({ token, order, busy, error, onCancel, names }: {
+  token: string; order: Order; busy: boolean; error: string | null; onCancel: () => void; names: { from?: string; to?: string };
+}) {
   const head = order.delivery ? { ...PASSENGER_HEADLINE[order.status], ...DELIVERY_HEADLINE[order.status] }
     : { ...PASSENGER_HEADLINE[order.status], ...(CAR_HEADLINE[order.tariff]?.[order.status] ?? {}) };
   const waitingForSearch = order.status === 'SEARCHING' && order.searchFrom != null && Date.parse(order.searchFrom) > Date.now();
@@ -550,43 +676,73 @@ function ActiveRide({ token, order, busy, error, onCancel }: { token: string; or
     head.title = `Поездка запланирована на ${clock(order.scheduledAt)}`;
     head.hint = `Поиск водителя начнётся в ${clock(order.searchFrom!)} — цена уже зафиксирована`;
   }
-  const HeadIcon = HEADLINE_ICON[head.icon];
   const driverPhone = demoDriverPhone(order.driver?.name);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  const share = useShareTrip(token, order.id);
+  const g = order.guarantee;
+  const onTime = g && g.discount === 0 && order.waiting && Date.parse(order.waiting.arrivedAt) <= Date.parse(g.pickupDeadline);
+  const car = order.driver?.car;
+  const hasChat = !!order.driver && order.status !== 'DRIVER_ASSIGNED';
   return (
     <>
       <div className="panel-scroll">
         {error && <div className="alert alert-error" role="alert"><IconAlert /> {error}</div>}
-        <span className="eyebrow">Ваш заказ</span>
-        <div className="ride-hero">
-          <div className="ride-icon" aria-hidden="true"><HeadIcon size={26} /></div>
-          <div className="stack gap-4">
-            <h2>{head.title}</h2>
-            <span className="muted small">{head.hint}</span>
+        <div className="stack gap-8">
+          <div className="row between" style={{ alignItems: 'flex-start' }}>
+            <h2 className="ride-title">{head.title}</h2>
+            {onTime && <span className="tag tag-green"><IconShield size={14} /> вовремя</span>}
+            {g && g.discount === 0 && order.status === 'DRIVER_EN_ROUTE' && (
+              <span className="tag" title="Гарантия подачи: опоздание — −10% за счёт сервиса">до {clock(g.pickupDeadline)}</span>
+            )}
           </div>
+          <StepBars status={order.status} />
+          {head.hint && order.status !== 'DRIVER_ARRIVED' && <span className="small muted">{head.hint}</span>}
+          {order.status === 'SEARCHING' && !waitingForSearch && (
+            <div className="countdown" aria-hidden="true"><span style={{ width: '100%', animation: 'pulse 1.6s infinite' }} /></div>
+          )}
+          <WaitingTimer order={order} />
         </div>
 
-        {order.status === 'SEARCHING' && !waitingForSearch && (
-          <div className="countdown" aria-hidden="true"><span style={{ width: '100%', animation: 'pulse 1.6s infinite' }} /></div>
-        )}
+        <GuaranteeNote order={order} />
 
         {order.driver && (
-          <div className="driver-card">
-            <div className="avatar">{order.driver.name.split(' ').map((w) => w[0]).slice(0, 2).join('')}</div>
-            <div className="grow stack">
-              <b>{order.driver.name}</b>
-              <span className="small muted">
-                {order.driver.car?.model
-                  ? `${order.driver.car.model}${order.driver.car.color ? `, ${order.driver.car.color}` : ''}`
-                  : `Тариф ${tariffLabel(order.driver.tariff)}`}
-              </span>
-              {order.driver.car?.plate && <span className="plate" aria-label={`Госномер ${order.driver.car.plate}`}>{order.driver.car.plate}</span>}
+          <div className="car-card">
+            <div className="row between" style={{ alignItems: 'flex-start' }}>
+              <div className="stack gap-4 grow">
+                {car?.plate && <Plate value={car.plate} big />}
+                <b className="car-model">{car?.model ? `${car.model}${car.color ? ` · ${car.color}` : ''}` : `Тариф ${tariffLabel(order.driver.tariff)}`}</b>
+                <span className="small muted">
+                  {order.driver.name}
+                  {order.status === 'DRIVER_EN_ROUTE' && order.driver.location && <> · <DriverDistance km={distanceKm(order.driver.location, order.from)} /></>}
+                </span>
+              </div>
             </div>
             {driverPhone && (
-              <a className="btn btn-sm" href={driverScreenUrl(driverPhone)} target="_blank" rel="noopener"
+              <a className="demo-link" href={driverScreenUrl(driverPhone)} target="_blank" rel="noopener"
                 title="Открыть экран этого водителя в новой вкладке (демо)">
                 Экран водителя <IconExternal size={14} />
               </a>
             )}
+            {order.boardingPin && isActive(order.status) && order.status !== 'IN_PROGRESS' && (
+              <div className="pin-row">
+                <span className="small" style={{ fontWeight: 600 }}>
+                  {order.rider ? `Передайте PIN — ${order.rider.name} назовёт его водителю` : 'Назовите PIN водителю — без него поездка не начнётся'}
+                </span>
+                <span className="pin-cells" aria-label={`PIN посадки ${order.boardingPin}`}>
+                  {order.boardingPin.split('').map((d, i) => <span key={i}>{d}</span>)}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+        {!order.driver && order.boardingPin && (
+          <div className="pin-row card-soft">
+            <span className="small">PIN посадки — назовёте водителю</span>
+            <span className="pin-cells" aria-label={`PIN посадки ${order.boardingPin}`}>
+              {order.boardingPin.split('').map((d, i) => <span key={i}>{d}</span>)}
+            </span>
           </div>
         )}
         {order.delivery && <ParcelCard delivery={order.delivery} />}
@@ -600,59 +756,55 @@ function ActiveRide({ token, order, busy, error, onCancel }: { token: string; or
             </div>
           </div>
         )}
-        {order.boardingPin && isActive(order.status) && order.status !== 'IN_PROGRESS' && (
-          <div className="pin-box" aria-label={`PIN посадки ${order.boardingPin}`}>
-            <span className="small">PIN посадки</span>
-            <b className="pin-digits tabular">{order.boardingPin}</b>
-            <span className="xs">{order.rider ? `Передайте PIN — ${order.rider.name} назовёт его водителю` : 'Назовите водителю при посадке — без него поездка не начнётся'}</span>
-          </div>
-        )}
-        {order.status === 'DRIVER_EN_ROUTE' && order.driver?.location && (
-          <DriverDistance km={distanceKm(order.driver.location, order.from)} />
-        )}
-        {order.status === 'DRIVER_ARRIVED' && (
-          <div className="alert alert-success arrived" role="alert">
-            <IconPin /> <b>{order.delivery ? 'Курьер приехал — передайте посылку' : 'Машина приехала — выходите!'}</b>
-          </div>
-        )}
-        <WaitingTimer order={order} />
-        <GuaranteeNote order={order} />
         {order.driver && driverPhone && order.status === 'DRIVER_ASSIGNED' && (
           <div className="alert alert-info">
             Демо: нажмите «Экран водителя» — во вкладке водителя примите заказ, потом «Я на месте», «Начать» и «Завершить».
           </div>
         )}
 
-        <ShareTrip token={token} orderId={order.id} />
+        <div className="action-tiles">
+          {hasChat && (
+            <button className="tile" aria-expanded={chatOpen} onClick={() => setChatOpen(!chatOpen)}>
+              <IconChat size={20} /> Чат
+              {unread > 0 && !chatOpen && <span className="tile-badge" aria-label={`новых сообщений: ${unread}`}>{unread}</span>}
+            </button>
+          )}
+          <button className="tile" onClick={() => void share.share()} disabled={share.busy}><IconShare size={20} /> Поделиться</button>
+          <button className="tile" aria-expanded={receiptOpen} onClick={() => setReceiptOpen(!receiptOpen)}><IconReceipt size={20} /> Чек</button>
+        </div>
 
-        {order.driver && order.status !== 'DRIVER_ASSIGNED' && (
-          <Chat token={token} orderId={order.id} side="PASSENGER" canWrite={isActive(order.status)} delivery={!!order.delivery} />
+        {share.url && (
+          <div className="share-box">
+            <input className="input" readOnly value={share.url} aria-label="Ссылка на поездку" onFocus={(e) => e.target.select()} />
+            <button className="btn btn-sm" onClick={() => void share.revoke()} disabled={share.busy}>Отозвать</button>
+          </div>
+        )}
+        {share.note && <span className="xs muted" role="status">{share.note}</span>}
+
+        {hasChat && (
+          <Chat token={token} orderId={order.id} side="PASSENGER" canWrite={isActive(order.status)} delivery={!!order.delivery}
+            open={chatOpen} onOpenChange={setChatOpen} onUnread={setUnread} bare />
         )}
 
-        <StatusSteps status={order.status} delivery={!!order.delivery} />
-
-        <div className="row between">
-          <span className="muted">Стоимость (зафиксирована)</span>
-          <b className="tabular" style={{ fontSize: 18 }}>{money(order.price, order.currency)}</b>
-        </div>
-        {(order.waiting?.fee ?? 0) > 0 && (
-          <>
-            <div className="row between small">
-              <span className="muted">Платное ожидание</span>
-              <span className="tabular">+{money(order.waiting!.fee, order.currency)}</span>
-            </div>
-            <div className="row between">
-              <span className="muted">Итого</span>
-              <b className="tabular" style={{ fontSize: 18 }}>{money(order.total ?? order.price, order.currency)}</b>
-            </div>
-          </>
+        {receiptOpen && (
+          <div className="receipt">
+            <div className="row between"><span className="muted">Цена (зафиксирована)</span><b className="tabular">{money(order.price, order.currency)}</b></div>
+            {(order.waiting?.fee ?? 0) > 0 && (
+              <div className="row between"><span className="muted">Платное ожидание</span><span className="tabular">+{money(order.waiting!.fee, order.currency)}</span></div>
+            )}
+            <div className="row between receipt-sum"><span>Итого</span><b className="tabular">{money(order.total ?? order.price, order.currency)}</b></div>
+          </div>
         )}
       </div>
-      <div className="panel-footer">
+      <div className="panel-footer ride-footer">
+        <span className="small muted">
+          {tariffLabel(order.tariff)} · <b style={{ color: 'var(--ink)' }}>{money(order.total ?? order.price, order.currency)}</b>
+          {names.to ? ` · до ${names.to}` : ''}
+        </span>
         {passengerCanCancel(order.status) ? (
-          <button className="btn btn-danger btn-block" onClick={onCancel} disabled={busy}>Отменить заказ</button>
+          <button className="btn-text-danger" onClick={onCancel} disabled={busy} aria-label="Отменить заказ">Отменить</button>
         ) : (
-          <p className="small muted center">Поездку в пути отменить нельзя</p>
+          <span className="xs muted">в пути отменить нельзя</span>
         )}
       </div>
     </>
@@ -842,11 +994,12 @@ function ParcelForm({ value, onChange, catalog }: { value: Delivery; onChange: (
  * «Поделиться поездкой»: секретная ссылка, по которой близкие без входа видят водителя, машину и где он.
  * Системное меню «Поделиться» (телефон) или копирование в буфер; ссылку можно отозвать.
  */
-function ShareTrip({ token, orderId }: { token: string; orderId: string }) {
+function useShareTrip(token: string, orderId: string) {
   const [url, setUrl] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   async function share() {
+    if (busy) return;
     setBusy(true);
     setNote(null);
     try {
@@ -856,7 +1009,7 @@ function ShareTrip({ token, orderId }: { token: string; orderId: string }) {
         await navigator.share({ title: 'Моя поездка — Kampchatka Taksi', url: link }).catch(() => {});
       } else if (navigator.clipboard) {
         await navigator.clipboard.writeText(link);
-        setNote('Ссылка скопирована');
+        setNote('Ссылка скопирована — близкие увидят водителя и машину');
       }
     } catch (e) {
       setNote(errorText(e));
@@ -876,21 +1029,7 @@ function ShareTrip({ token, orderId }: { token: string; orderId: string }) {
       setBusy(false);
     }
   }
-  return (
-    <div className="stack gap-8" style={{ flexShrink: 0 }}>
-      {url ? (
-        <div className="share-box">
-          <input className="input" readOnly value={url} aria-label="Ссылка на поездку" onFocus={(e) => e.target.select()} />
-          <button className="btn btn-sm" onClick={() => void revoke()} disabled={busy}>Отозвать</button>
-        </div>
-      ) : (
-        <button className="btn btn-block" onClick={() => void share()} disabled={busy}>
-          <IconExternal size={16} /> Поделиться поездкой
-        </button>
-      )}
-      {note && <span className="xs muted" role="status">{note}</span>}
-    </div>
-  );
+  return { url, note, busy, share, revoke };
 }
 
 /** Гарантия подачи: пока едет — срок; если опоздал — скидка за счёт сервиса. */
@@ -916,89 +1055,174 @@ function GuaranteeNote({ order }: { order: Order }) {
 function DriverDistance({ km }: { km: number }) {
   // ориентир — средняя скорость модели backend (taksi.route.avg-speed-kmh = 24), по прямой
   const min = Math.max(1, Math.round((km / 24) * 60));
-  return (
-    <div className="row between small" aria-live="polite">
-      <span className="muted">До вас</span>
-      <b className="tabular">{km < 0.1 ? 'меньше 100 м' : `${num(km, 1)} км · ≈ ${min} мин`}</b>
-    </div>
-  );
+  return <span className="tabular" aria-live="polite">{km < 0.1 ? 'меньше 100 м от вас' : `${num(km, 1)} км · ≈ ${min} мин`}</span>;
 }
 
 /** Варианты чаевых: в сомах и рублях разный масштаб цен. */
 const TIP_OPTIONS: Record<string, number[]> = { KGS: [10, 20, 50], RUB: [50, 100, 200] };
 
-function FinishedRide({ token, order, onNew }: { token: string; order: Order; onNew: () => void }) {
+/** Итог поездки (макет v2): «Приехали», к оплате, чек, чаевые с подтверждением, история. */
+function FinishedRide({ token, order, history, onNew, onHistory }: { token: string; order: Order; history: Order[]; onNew: () => void; onHistory: () => void }) {
   const done = order.status === 'COMPLETED';
   const discount = order.guarantee?.discount ?? 0;
-  return (
-    <div className="stack gap-8" style={{ flexShrink: 0 }}>
-      <div className={`alert ${done ? 'alert-success' : 'alert-warn'}`} style={{ alignItems: 'center' }}>
-        <div className="grow stack gap-4">
-          <b>{done ? `${order.delivery ? 'Доставлено' : 'Поездка завершена'} · ${money(order.total ?? order.price, order.currency)}` : 'Заказ отменён'}</b>
-          {done && discount > 0 && (
-            <span className="small">Гарантия подачи: машина опоздала — скидка {money(discount, order.currency)} за счёт сервиса.</span>
-          )}
-          {order.status === 'CANCELLED' && order.cancelledBy === 'SYSTEM' && (
-            <span className="small">Водитель не найден за 5 минут — заказ отменён автоматически.</span>
-          )}
-        </div>
-        <button className="btn btn-sm" onClick={onNew}>Новый заказ</button>
-      </div>
-      {done && <TipPicker token={token} order={order} />}
-    </div>
-  );
-}
-
-/** Чаевые KT: водителю целиком — без комиссии сервиса и доли парка. Один раз за поездку. */
-function TipPicker({ token, order }: { token: string; order: Order }) {
-  const [sent, setSent] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [tip, setTip] = useState<number | null>(null);
+  const [sending, setSending] = useState(false);
+  const [tipError, setTipError] = useState<string | null>(null);
   const options = (TIP_OPTIONS[order.currency] ?? [10, 20, 50]).filter((a) => a <= (order.total ?? order.price));
-  async function send(amount: number) {
-    if (busy || sent !== null) return;
-    setBusy(true);
-    setError(null);
+
+  /** Чаевые KT — водителю целиком, один раз за поездку; повторное нажатие, пока идёт запрос, не шлёт дубль. */
+  async function close() {
+    if (sending) return;
+    if (tip === null) { onNew(); return; }
+    setSending(true);
+    setTipError(null);
     try {
-      setSent((await api.tip(token, order.id, amount)).tip);
+      await api.tip(token, order.id, tip);
+      onNew();
     } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
+      setTipError(errorText(e));
+      setSending(false);
     }
   }
-  if (sent !== null) {
-    return <p className="small tip-thanks" role="status">Спасибо! {money(sent, order.currency)} получит водитель целиком — без комиссии.</p>;
+
+  if (!done) {
+    return (
+      <>
+        <div className="panel-scroll">
+          <div className="done-head">
+            <span className="done-icon done-icon-x"><IconX size={22} /></span>
+            <h2 className="ride-title">{order.delivery ? 'Доставка отменена' : 'Заказ отменён'}</h2>
+          </div>
+          <div className="card-white">
+            <p>
+              {order.cancelledBy === 'SYSTEM' ? 'Свободного водителя не нашли за 5 минут — заказ отменён автоматически. Деньги не списаны.'
+                : 'Заказ отменён. Деньги не списаны.'}
+            </p>
+          </div>
+          <HistoryCard items={history} onAll={onHistory} />
+        </div>
+        <div className="panel-footer">
+          <button className="btn btn-primary btn-xl btn-block" onClick={onNew}>Заказать снова</button>
+        </div>
+      </>
+    );
   }
+
   return (
-    <div className="tip-box">
-      <span className="small"><b>Чаевые водителю</b> — 100% ему, сервис не берёт ни копейки</span>
-      <div className="row wrap">
-        {options.map((a) => (
-          <button key={a} className="chip" onClick={() => void send(a)} disabled={busy}>+{money(a, order.currency)}</button>
-        ))}
+    <>
+      <div className="panel-scroll">
+        <div className="done-head">
+          <span className="done-icon"><IconCheck size={22} /></span>
+          <h2 className="ride-title">{order.delivery ? 'Доставлено' : 'Приехали'}</h2>
+          {order.completedAt && <span className="small muted" style={{ marginLeft: 'auto' }}>{clock(order.completedAt)}</span>}
+        </div>
+
+        <div className="card-white stack gap-12">
+          <span className="small muted" style={{ fontWeight: 600 }}>К оплате</span>
+          <div className="row between" style={{ alignItems: 'baseline' }}>
+            <span className="price-big tabular">{money(order.total ?? order.price, order.currency)}</span>
+            {discount > 0 && <s className="price-old tabular">{num(order.price, 0)}</s>}
+          </div>
+          {discount > 0 && (
+            <div className="guarantee guarantee-hit-done" role="status">
+              Гарантия подачи: машина опоздала — скидка {money(discount, order.currency)} за счёт сервиса. Доход водителя не уменьшился.
+            </div>
+          )}
+          <details className="disclosure">
+            <summary>Чек поездки <IconChevronDown size={18} /></summary>
+            <div className="receipt" style={{ marginTop: 10 }}>
+              <div className="row between"><span className="muted">Цена по quote</span><span className="tabular">{money(order.price, order.currency)}</span></div>
+              <div className="row between"><span className="muted">Ожидание</span><span className="tabular">{money(order.waiting?.fee ?? 0, order.currency)}</span></div>
+              {discount > 0 && <div className="row between"><span className="muted">Гарантия подачи</span><span className="tabular">−{money(discount, order.currency)}</span></div>}
+              <div className="row between receipt-sum"><span>Итого</span><b className="tabular">{money(order.total ?? order.price, order.currency)}</b></div>
+            </div>
+          </details>
+        </div>
+
+        {options.length > 0 && (
+          <div className="card-white stack gap-12">
+            <b className="row"><IconHeart size={18} /> Чаевые водителю</b>
+            <div className="tip-grid" role="group" aria-label="Чаевые">
+              {options.map((a) => (
+                <button key={a} className="tip-btn" aria-pressed={tip === a} disabled={sending} aria-label={`+${money(a, order.currency)}`}
+                  onClick={() => setTip(tip === a ? null : a)}>+{num(a, 0)}</button>
+              ))}
+            </div>
+            <span className="small muted">100% водителю — сервис не берёт ни копейки.</span>
+            {tipError && <span className="xs" role="alert" style={{ color: '#991b1b' }}>{tipError}</span>}
+          </div>
+        )}
+
+        <HistoryCard items={history} onAll={onHistory} />
       </div>
-      {error && <span className="xs" role="alert" style={{ color: '#991b1b' }}>{error}</span>}
+      <div className="panel-footer">
+        <button className="btn btn-primary btn-xl btn-block" onClick={() => void close()} disabled={sending}>
+          {sending ? <><span className="spinner" /> Отправляем…</> : tip !== null ? `Оставить +${money(tip, order.currency)} и закрыть` : 'Закрыть'}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/** Строка истории: когда, тариф, сумма. */
+function HistoryList({ items }: { items: Order[] }) {
+  return (
+    <ul className="history-v2">
+      {items.map((o) => (
+        <li key={o.id}>
+          <span className="hist-icon">{o.delivery ? <IconBox size={18} /> : <IconCar size={18} />}</span>
+          <span className="stack grow">
+            <b>{tariffLabel(o.tariff)}</b>
+            <span className="xs muted">{dayTime(o.createdAt)}{o.status === 'COMPLETED' ? '' : ` · ${STATUS_TEXT[o.status]}`}</span>
+          </span>
+          <b className="hist-sum tabular">{money(o.total ?? o.price, o.currency)}</b>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function HistoryCard({ items, onAll }: { items: Order[]; onAll: () => void }) {
+  if (items.length === 0) return null;
+  return (
+    <div className="card-white hist-card">
+      <div className="row between hist-head"><b>История</b><button className="link-plain" onClick={onAll}>Все</button></div>
+      <HistoryList items={items.slice(0, 3)} />
     </div>
   );
 }
 
-function History({ items }: { items: Order[] }) {
-  if (items.length === 0) return null;
+/** История по кнопке в шапке; пусто — приглашение заказать первую поездку. */
+function HistoryView({ items, onBack }: { items: Order[]; onBack: () => void }) {
   return (
-    <details className="disclosure">
-      <summary>Мои поездки ({items.length}) <IconChevronDown size={18} /></summary>
-      <ul className="history" style={{ marginTop: 8 }}>
-        {items.map((o) => (
-          <li key={o.id}>
-            <span className="stack">
-              <span>{time(o.createdAt)}</span>
-              <span className="xs muted">{STATUS_TEXT[o.status]}</span>
-            </span>
-            <b className="tabular">{money(o.total ?? o.price, o.currency)}</b>
-          </li>
-        ))}
-      </ul>
-    </details>
+    <>
+      <div className="panel-scroll">
+        <div className="price-head">
+          <button className="icon-btn icon-btn-soft" aria-label="Назад" onClick={onBack}><IconX size={18} /></button>
+          <h2 className="ride-title">История</h2>
+        </div>
+        {items.length === 0 ? (
+          <div className="empty">
+            <span className="empty-icon"><IconHistory size={22} /></span>
+            <b style={{ color: 'var(--ink)' }}>Поездок пока нет</b>
+            <span className="small">Здесь появятся заказы и их чеки</span>
+          </div>
+        ) : <HistoryList items={items} />}
+      </div>
+      <div className="panel-footer">
+        <button className="btn btn-primary btn-xl btn-block" onClick={onBack}>{items.length === 0 ? 'Заказать первую' : 'К заказу'}</button>
+      </div>
+    </>
   );
+}
+
+/** «Сегодня, 14:29» / «Вчера, 19:02» / «12.12, 10:00». */
+function dayTime(iso: string) {
+  const d = new Date(iso);
+  const t = clock(iso);
+  const today = new Date();
+  const y = new Date(Date.now() - 86_400_000);
+  if (d.toDateString() === today.toDateString()) return `Сегодня, ${t}`;
+  if (d.toDateString() === y.toDateString()) return `Вчера, ${t}`;
+  return `${d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })}, ${t}`;
 }

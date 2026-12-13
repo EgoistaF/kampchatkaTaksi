@@ -80,10 +80,16 @@ function MainApp() {
     return <LoginPage onLogin={login} notice={notice} />;
   }
 
+  const account = { login: session.login, role: ROLE_RU[session.role], onLogout: logout, onLogoutAll: () => void logoutEverywhere() };
+
+  // пассажир и водитель (макет v2) — карта на весь экран без шапки, меню — круглой кнопкой
+  if (session.role === 'PASSENGER') return <div className="app app-bare"><PassengerPage token={session.token} account={account} /></div>;
+  if (session.role === 'DRIVER') return <div className="app app-bare"><DriverPage token={session.token} account={account} /></div>;
+
   return (
     <div className="app">
       <header className="topbar">
-        <Brand />
+        <Brand stacked />
         <span className="badge badge-accent">{ROLE_RU[session.role]}</span>
         <span className="spacer" />
         <div className="user-pill">
@@ -99,9 +105,7 @@ function MainApp() {
           </button>
         </div>
       </header>
-      {session.role === 'PASSENGER' && <PassengerPage token={session.token} />}
-      {session.role === 'DRIVER' && <DriverPage token={session.token} />}
-      {session.role === 'ADMIN' && <AdminPage token={session.token} />}
+      <AdminPage token={session.token} />
     </div>
   );
 }

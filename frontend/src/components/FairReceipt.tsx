@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type { Quote, Settlement } from '../api/types';
 import { money, num } from '../format';
-import { IconChevronDown } from './icons';
-import { SettlementView } from './SettlementView';
+import { IconReceipt } from './icons';
+import { DRIVER_COLOR, itemColor, shortName } from './SettlementView';
 
 /**
  * «Прозрачный чек» — фишка KT: ещё до заказа пассажир видит, сколько из его денег получит водитель,
@@ -26,22 +26,28 @@ export function FairReceipt({ quote }: { quote: Quote }) {
 
   if (failed) return null;   // чек — дополнение к цене; без него заказать всё равно можно
   if (!s) return <div className="fair-receipt muted small">Считаем, кому достанутся деньги…</div>;
+  const rows = [{ name: 'Водителю', amount: s.driverNet, share: s.driverSharePercent, color: DRIVER_COLOR },
+    ...s.items.map((i) => ({ name: shortName(i.name), full: i.name, amount: i.amount, share: i.sharePercent, color: itemColor(i.name) }))];
   return (
-    <details className="fair-receipt disclosure">
-      <summary>
-        <span className="grow">
-          <b>Водитель получит {money(s.driverNet, s.currency)}</b>
-          <span className="small muted"> из {money(s.amount, s.currency)} · {num(s.driverSharePercent, 0)}%</span>
-        </span>
-        <IconChevronDown size={18} />
-      </summary>
-      <div className="stack gap-8" style={{ marginTop: 12 }}>
-        <SettlementView s={s} />
-        <p className="xs muted">
-          Прозрачный чек Kampchatka Taksi: та же формула, что и в расчёте с водителем после поездки.
-          Оценка: ставка парка 3%, топливо — на поездку и подачу.
-        </p>
+    <section className="fair-receipt" aria-label="Прозрачный чек">
+      <div className="row">
+        <IconReceipt size={18} />
+        <b>Прозрачный чек</b>
+        <span className="fair-share">водителю {num(s.driverSharePercent, 0)}%</span>
       </div>
-    </details>
+      <span className="xs muted">Водитель получит {money(s.driverNet, s.currency)} из {money(s.amount, s.currency)}</span>
+      <div className="money-bar money-bar-v2" role="img" aria-label={rows.map((r) => `${r.name} ${num(r.share, 1)}%`).join(', ')}>
+        {rows.map((r) => <span key={r.name} style={{ width: `${r.share}%`, background: r.color }} />)}
+      </div>
+      <div className="fair-legend">
+        {rows.map((r) => (
+          <div key={r.name} className="fair-row" title={'full' in r ? String(r.full) : r.name}>
+            <span className="sw" style={{ background: r.color }} />
+            <span className="grow">{r.name}</span>
+            <span className="mono">{num(r.amount)}</span>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

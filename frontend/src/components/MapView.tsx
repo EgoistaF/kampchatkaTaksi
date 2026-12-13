@@ -60,7 +60,7 @@ export function MapView({ city, markers, route, onClick, focus }: Props) {
               [city.serviceArea.minLat, city.serviceArea.minLon],
               [city.serviceArea.maxLat, city.serviceArea.maxLon],
             ]}
-            pathOptions={{ color: '#64748b', weight: 1.5, fill: false, dashArray: '6 6', interactive: false }}
+            pathOptions={{ color: '#55557a', weight: 1.5, fill: false, dashArray: '6 6', interactive: false }}
           />
         )}
         {route && <RouteLine route={route} />}
@@ -84,12 +84,12 @@ function RouteLine({ route }: { route: [Point, Point] }) {
   const road = useRoadRoute(route);
   const straight = useMemo(() => route.map((p) => [p.lat, p.lon] as [number, number]), [route]);
   if (!road) {
-    return <Polyline positions={straight} pathOptions={{ color: '#0f172a', weight: 3, opacity: 0.6, dashArray: '6 8', interactive: false }} />;
+    return <Polyline positions={straight} pathOptions={{ color: '#23215b', weight: 3, opacity: 0.6, dashArray: '6 8', interactive: false }} />;
   }
   return (
     <>
       <Polyline positions={road.path} pathOptions={{ color: '#fff', weight: 9, opacity: 0.9, interactive: false }} />
-      <Polyline positions={road.path} pathOptions={{ color: '#0f172a', weight: 5, interactive: false }} />
+      <Polyline positions={road.path} pathOptions={{ color: '#23215b', weight: 5, interactive: false }} />
     </>
   );
 }
@@ -98,7 +98,7 @@ function RouteLine({ route }: { route: [Point, Point] }) {
 function ZoomRight() {
   const map = useMap();
   useEffect(() => {
-    const z = L.control.zoom({ position: 'bottomright' });
+    const z = L.control.zoom({ position: 'topright', zoomInTitle: 'Приблизить', zoomOutTitle: 'Отдалить' });
     z.addTo(map);
     return () => {
       z.remove();
@@ -109,8 +109,12 @@ function ZoomRight() {
 
 /** Отступ слева под плавающую панель (на широком экране), чтобы точки не прятались под ней. */
 function fitPadding(map: L.Map): L.FitBoundsOptions {
-  const wide = map.getContainer().clientWidth > 860;
-  return wide ? { paddingTopLeft: [480, 110], paddingBottomRight: [70, 70] } : { padding: [28, 28] };
+  const el = map.getContainer();
+  if (el.clientWidth > 860) return { paddingTopLeft: [480, 110], paddingBottomRight: [70, 70] };
+  // телефон: нижний лист закрывает ~55% карты, сверху — круглые кнопки; карта водителя (250 px) ничем не закрыта
+  return el.clientHeight > 400
+    ? { paddingTopLeft: [32, 90], paddingBottomRight: [32, Math.round(el.clientHeight * 0.55)] }
+    : { padding: [24, 24] };
 }
 
 function FitCity({ city }: { city: City | null }) {

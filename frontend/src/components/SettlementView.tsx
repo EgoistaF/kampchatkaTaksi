@@ -1,45 +1,48 @@
 import type { Settlement } from '../api/types';
 import { money, num } from '../format';
+import { IconHeart } from './icons';
 
-/** Цвета статей расчёта: удержания — нейтральные, остаток водителю — зелёный. */
-const COLORS = ['#0f172a', '#475569', '#94a3b8', '#cbd5e1', '#f59e0b'];
+/** Палитра долей (макет v2): водителю — зелёный, сервис — индиго, топливо — янтарь, остальное — серые. */
+export const DRIVER_COLOR = '#15803d';
+const ITEM_COLORS: [RegExp, string][] = [[/сервис/i, '#23215b'], [/топлив/i, '#f2b84b'], [/парк/i, '#8c8ca8']];
+/** Цвет статьи по названию, а не по порядку: топливо всегда янтарное, сервис — индиго. */
+/** Короткая подпись статьи для легенды в две колонки (полное название — в подсказке). */
+export function shortName(name: string): string {
+  if (/подоход|налог/i.test(name)) return 'Налог';
+  if (/страх|взнос/i.test(name)) return 'Взносы';
+  if (/парк/i.test(name)) return 'Парк';
+  if (/топлив/i.test(name)) return 'Топливо';
+  if (/сервис/i.test(name)) return 'Сервис';
+  return name;
+}
 
-/** «Куда идут деньги» (слайд 10): полоса долей, расшифровка и сумма на руки. */
+export const itemColor = (name: string) => ITEM_COLORS.find(([re]) => re.test(name))?.[1] ?? '#c9c9d8';
+
+/** «Куда идут деньги» (макет v2, стр. 7): полоса долей и таблица — вам, сервис, топливо, парк, налоги. */
 export function SettlementView({ s }: { s: Settlement }) {
+  const rows = [{ name: 'Вам', calc: 'остаток после удержаний', share: s.driverSharePercent, amount: s.driverNet, color: DRIVER_COLOR, me: true },
+    ...s.items.map((i) => ({ name: i.name, calc: i.calculation, share: i.sharePercent, amount: i.amount, color: itemColor(i.name), me: false }))];
   return (
     <div className="stack gap-12">
-      <div className="money-bar" role="img"
-        aria-label={`Водителю ${num(s.driverSharePercent, 1)}% от ${money(s.amount, s.currency)}`}>
-        {s.items.map((i, n) => (
-          <span key={i.name} style={{ width: `${i.sharePercent}%`, background: COLORS[n % COLORS.length] }} />
-        ))}
-        <span style={{ width: `${s.driverSharePercent}%`, background: 'var(--green)' }} />
+      <div className="money-bar money-bar-lg" role="img"
+        aria-label={rows.map((r) => `${r.name} ${num(r.share, 1)}%`).join(', ')}>
+        {rows.map((r) => <span key={r.name} style={{ width: `${r.share}%`, background: r.color }} />)}
       </div>
-      <div className="legend">
-        <div className="legend-row">
-          <span />
-          <span>Цена поездки</span>
-          <span />
-          <b className="tabular">{money(s.amount, s.currency)}</b>
-        </div>
-        {s.items.map((i, n) => (
-          <div key={i.name} className="legend-row">
-            <span className="sw" style={{ background: COLORS[n % COLORS.length] }} />
-            <span>{i.name} <span className="calc">{i.calculation}</span></span>
-            <span className="muted tabular">{num(i.sharePercent, 1)}%</span>
-            <span className="tabular">−{money(i.amount, s.currency)}</span>
+      <div className="split-table">
+        {rows.map((r) => (
+          <div key={r.name} className={r.me ? 'split-row me' : 'split-row'} title={r.calc}>
+            <span className="sw" style={{ background: r.color }} />
+            <span className="grow">{r.name}</span>
+            <span className="split-pct">{num(r.share, 1)}%</span>
+            <span className="split-sum mono">{num(r.amount)}</span>
           </div>
         ))}
       </div>
-      <div className="net">
-        <span className="row"><span className="sw" style={{ width: 10, height: 10, borderRadius: 3, background: 'var(--green)' }} />
-          Водителю на руки · {num(s.driverSharePercent, 1)}%</span>
-        <b className="tabular">{money(s.driverNet, s.currency)}</b>
-      </div>
       {(s.tip ?? 0) > 0 && (
-        <div className="net tip-row">
-          <span>Чаевые от пассажира · 100% вам, без комиссии</span>
-          <b className="tabular">+{money(s.tip!, s.currency)}</b>
+        <div className="tip-row-v2">
+          <IconHeart size={18} />
+          <b className="grow">Чаевые +{money(s.tip!, s.currency)}</b>
+          <span className="xs" style={{ color: 'var(--green)', fontWeight: 700 }}>100% вам</span>
         </div>
       )}
       {(s.guaranteeDiscount ?? 0) > 0 && (

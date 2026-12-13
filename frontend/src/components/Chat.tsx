@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, errorText, type ChatMessage, type ChatSide } from '../api/client';
 import { IconChat, IconChevronDown, IconSend } from './icons';
 import { usePolling } from './usePolling';
@@ -15,9 +15,15 @@ const PEER: Record<ChatSide, string> = { PASSENGER: 'водителю', DRIVER: 
  * Чат заказа. Новые сообщения — опросом раз в 3 с (?after=id последнего), без повторной загрузки всей переписки.
  * canWrite=false — чат только для чтения (поездка завершена или отменена).
  */
-export function Chat({ token, orderId, side, canWrite, delivery = false }: { token: string; orderId: string; side: ChatSide; canWrite: boolean; delivery?: boolean }) {
+export function Chat({ token, orderId, side, canWrite, delivery = false, open: openProp, onOpenChange, onUnread, bare = false }: {
+  token: string; orderId: string; side: ChatSide; canWrite: boolean; delivery?: boolean;
+  /** Управляемый режим: открытием командует внешняя кнопка (плитка «Чат»), а не своя шапка. */
+  open?: boolean; onOpenChange?: (open: boolean) => void; onUnread?: (n: number) => void; bare?: boolean;
+}) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [open, setOpen] = useState(false);
+  const [openState, setOpenState] = useState(false);
+  const open = openProp ?? openState;
+  const setOpen = (v: boolean) => { setOpenState(v); onOpenChange?.(v); };
   const [seen, setSeen] = useState(0);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -51,6 +57,7 @@ export function Chat({ token, orderId, side, canWrite, delivery = false }: { tok
     setSeen(incoming.length);
   };
   if (open && seen !== incoming.length) setSeen(incoming.length);
+  useEffect(() => { onUnread?.(unread); }, [unread]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   async function send(value: string) {
     const t = value.trim();
@@ -68,13 +75,13 @@ export function Chat({ token, orderId, side, canWrite, delivery = false }: { tok
   }
 
   return (
-    <section className="chat" aria-label={`Чат с ${side === 'PASSENGER' ? 'водителем' : 'пассажиром'}`}>
-      <button className="chat-toggle" onClick={toggle} aria-expanded={open}>
+    <section className={bare && !open ? 'chat chat-hidden' : 'chat'} aria-label={`Чат с ${side === 'PASSENGER' ? 'водителем' : 'пассажиром'}`}>
+      {!bare && <button className="chat-toggle" onClick={toggle} aria-expanded={open}>
         <IconChat size={18} />
         <span className="grow">Написать {delivery ? (side === 'PASSENGER' ? 'курьеру' : 'отправителю') : PEER[side]}</span>
         {unread > 0 && <span className="chat-unread" aria-label={`новых сообщений: ${unread}`}>{unread}</span>}
         <IconChevronDown size={16} style={{ transform: open ? 'rotate(180deg)' : undefined }} />
-      </button>
+      </button>}
       {open && (
         <div className="chat-body">
           <ol className="chat-list" ref={listRef} aria-live="polite">

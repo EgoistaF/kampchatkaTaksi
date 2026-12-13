@@ -3,6 +3,7 @@ import { api, errorText } from '../api/client';
 import type { Role } from '../api/types';
 import { Brand } from '../components/Brand';
 import { IconAlert, IconArrowRight, IconCar, IconCompass, IconInfo, IconUser } from '../components/icons';
+import { useIsPhone } from '../components/useIsPhone';
 import { DEMO_ADMIN, DEMO_DRIVERS, DEMO_DRIVER_PASSWORD, DEMO_PASSENGER_PASSWORD } from '../demo';
 
 interface Props {
@@ -21,6 +22,10 @@ export function LoginPage({ onLogin, notice }: Props) {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [pickDriver, setPickDriver] = useState(false);
+  const [driverCity, setDriverCity] = useState<'BISHKEK' | 'MOSCOW'>('BISHKEK');
+  /** Телефон: форма входа по телефону скрыта за кнопкой (макет v2), на компьютере видна сразу. */
+  const [formOpen, setFormOpen] = useState(false);
+  const isPhone = useIsPhone();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,124 +80,103 @@ export function LoginPage({ onLogin, notice }: Props) {
     });
   }
 
+  const drivers = DEMO_DRIVERS.filter((d) => d.city === driverCity);
+  const showForm = !isPhone || formOpen;
+
   return (
-    <div className="auth">
+    <div className="auth auth-v2">
       <section className="auth-hero">
-        <Brand sub="учебный сервис такси" />
-        <div>
-          <h1>
-            Такси, в котором видно, <em>как считается</em> каждая цифра
-          </h1>
-          <p className="lead">
-            Цена по формуле со спросом, подбор водителя венгерским алгоритмом и честный расчёт: сколько из оплаты
-            остаётся водителю.
-          </p>
-        </div>
-        <div className="hero-steps">
-          <div className="hero-step">
-            <span className="n">1</span>
-            <div><b>Пассажир заказывает поездку</b><span>Две точки на карте → цена с формулой → «Заказать»</span></div>
-          </div>
-          <div className="hero-step">
-            <span className="n">2</span>
-            <div><b>Водитель принимает и везёт</b><span>Кнопка «Экран водителя» в заказе откроет его в новой вкладке</span></div>
-          </div>
-          <div className="hero-step">
-            <span className="n">3</span>
-            <div><b>После поездки — куда ушли деньги</b><span>Комиссия, парк, налоги, топливо и остаток водителю</span></div>
-          </div>
-        </div>
+        <Brand stacked />
+        <h1>Такси, где видно, <em>куда идут деньги</em></h1>
+        <ol className="hero-steps">
+          <li className="hero-step"><span className="n">1</span><span>Пассажир заказывает</span></li>
+          <li className="hero-step"><span className="n">2</span><span>Водитель везёт</span></li>
+          <li className="hero-step"><span className="n">3</span><span>Видно, куда ушли деньги</span></li>
+        </ol>
       </section>
 
       <section className="auth-side">
-        <div className="stack gap-8">
-          <h2>Кто вы?</h2>
-          <p className="muted">Демо-вход в один клик — без телефона и пароля.</p>
-        </div>
+        <span className="eyebrow">Вход в один клик</span>
 
-        {notice && (
-          <div className="alert alert-warn"><IconInfo /> {notice}</div>
-        )}
-        {error && (
-          <div className="alert alert-error" role="alert"><IconAlert /> {error}</div>
-        )}
+        {notice && <div className="alert alert-warn"><IconInfo /> {notice}</div>}
+        {error && <div className="alert alert-error" role="alert"><IconAlert /> {error}</div>}
 
         <div className="role-cards">
           <button className="role-card" onClick={demoPassenger} disabled={busy}>
             <span className="ri p"><IconUser size={22} /></span>
-            <span className="stack"><b>Я пассажир</b><span className="muted small">Заказать такси по карте</span></span>
+            <span className="stack grow"><b>Я пассажир</b><span className="muted small">Закажу поездку или доставку</span></span>
             <IconArrowRight className="arrow" />
           </button>
-          <button className="role-card" onClick={() => setPickDriver((v) => !v)} disabled={busy} aria-expanded={pickDriver}>
-            <span className="ri d"><IconCar size={22} /></span>
-            <span className="stack"><b>Я водитель</b><span className="muted small">Принимать заказы и видеть заработок</span></span>
-            <IconArrowRight className="arrow" style={{ transform: pickDriver ? 'rotate(90deg)' : undefined }} />
-          </button>
-          {pickDriver && (
-            <div className="stack gap-8">
-              <span className="eyebrow">Бишкек</span>
-              <div className="driver-pick">
-                {DEMO_DRIVERS.filter((d) => d.city === 'BISHKEK').map((d) => (
-                  <button key={d.phone} className="btn btn-sm" onClick={() => void login(d.phone, DEMO_DRIVER_PASSWORD)} disabled={busy}>
-                    {d.name}
-                  </button>
-                ))}
-              </div>
-              <span className="eyebrow">Москва</span>
-              <div className="driver-pick">
-                {DEMO_DRIVERS.filter((d) => d.city === 'MOSCOW').map((d) => (
-                  <button key={d.phone} className="btn btn-sm" onClick={() => void login(d.phone, DEMO_DRIVER_PASSWORD)} disabled={busy}>
-                    {d.name}
-                  </button>
-                ))}
-              </div>
-              <p className="xs muted">
-                Проще так: войдите пассажиром, закажите поездку и нажмите «Экран водителя» — откроется именно тот водитель,
-                которому достался заказ.
-              </p>
+
+          <div className="role-card role-card-driver">
+            <button className="role-card-main" onClick={() => drivers[0] && void login(drivers[0].phone, DEMO_DRIVER_PASSWORD)} disabled={busy || !drivers[0]}>
+              <span className="ri d"><IconCar size={22} /></span>
+              <span className="stack grow"><b>Я водитель</b><span className="muted small">Демо-водитель выбранного города</span></span>
+              <IconArrowRight className="arrow" />
+            </button>
+            <div className="row" style={{ gap: 6, paddingLeft: 58 }} role="group" aria-label="Город водителя">
+              {(['BISHKEK', 'MOSCOW'] as const).map((c) => (
+                <button key={c} className="chip chip-sm" aria-pressed={driverCity === c} onClick={() => setDriverCity(c)} disabled={busy}>
+                  {c === 'BISHKEK' ? 'Бишкек' : 'Москва'}
+                </button>
+              ))}
+              <button className="chip chip-sm" aria-expanded={pickDriver} onClick={() => setPickDriver((v) => !v)} disabled={busy}>Другой…</button>
             </div>
-          )}
+            {pickDriver && (
+              <div className="driver-pick" style={{ paddingLeft: 58 }}>
+                {drivers.map((d) => (
+                  <button key={d.phone} className="btn btn-sm" onClick={() => void login(d.phone, DEMO_DRIVER_PASSWORD)} disabled={busy}>
+                    {d.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <button className="role-card" onClick={() => void login(DEMO_ADMIN.phone, DEMO_ADMIN.password)} disabled={busy}>
             <span className="ri a"><IconCompass size={22} /></span>
-            <span className="stack"><b>Я диспетчер</b><span className="muted small">Подбор водителей и учётки</span></span>
+            <span className="stack grow"><b>Я диспетчер</b><span className="muted small">Раунд подбора и учётки</span></span>
             <IconArrowRight className="arrow" />
           </button>
         </div>
 
-        <div className="or">или по телефону</div>
+        {!showForm && (
+          <div className="auth-phone-cta">
+            <button className="btn btn-xl btn-block auth-phone-btn" onClick={() => { setMode('login'); setFormOpen(true); }}>Войти по телефону</button>
+            <button className="link-btn" onClick={() => { setMode('register'); setFormOpen(true); }}>Регистрация пассажира</button>
+          </div>
+        )}
 
-        <div className="seg" role="tablist">
-          <button role="tab" aria-selected={mode === 'login'} onClick={() => setMode('login')}>Вход</button>
-          <button role="tab" aria-selected={mode === 'register'} onClick={() => setMode('register')}>Регистрация пассажира</button>
-        </div>
+        {showForm && (
+          <>
+            <div className="or">или по телефону</div>
+            <div className="seg" role="tablist">
+              <button role="tab" aria-selected={mode === 'login'} onClick={() => setMode('login')}>Вход</button>
+              <button role="tab" aria-selected={mode === 'register'} onClick={() => setMode('register')}>Регистрация пассажира</button>
+            </div>
 
-        <form onSubmit={submit} className="stack gap-12" noValidate>
-          {mode === 'register' && (
-            <label className="field">
-              <span className="field-label">Имя</span>
-              <input className="input" value={fullName} onChange={(e) => setFullName(e.target.value)} required maxLength={200} autoComplete="name" />
-            </label>
-          )}
-          <label className="field">
-            <span className="field-label">Телефон</span>
-            <input className="input" value={phone} onChange={(e) => setPhone(e.target.value.trim())} placeholder="+996555123456" required autoComplete="tel" inputMode="tel" />
-          </label>
-          <label className="field">
-            <span className="field-label">Пароль</span>
-            <input
-              className="input"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              maxLength={72}
-              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-            />
-          </label>
-          <button type="submit" className="btn btn-dark btn-lg btn-block" disabled={busy}>
-            {busy ? 'Подождите…' : mode === 'login' ? 'Войти' : 'Зарегистрироваться'}
-          </button>
-        </form>
+            <form onSubmit={submit} className="stack gap-12" noValidate>
+              {mode === 'register' && (
+                <label className="field">
+                  <span className="field-label">Имя</span>
+                  <input className="input" value={fullName} onChange={(e) => setFullName(e.target.value)} required maxLength={200} autoComplete="name" />
+                </label>
+              )}
+              <label className="field">
+                <span className="field-label">Телефон</span>
+                <input className="input" value={phone} onChange={(e) => setPhone(e.target.value.trim())} placeholder="+996555123456" required autoComplete="tel" inputMode="tel" />
+              </label>
+              <label className="field">
+                <span className="field-label">Пароль</span>
+                <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required maxLength={72}
+                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'} />
+              </label>
+              <button type="submit" className="btn btn-dark btn-xl btn-block" disabled={busy}>
+                {busy ? 'Подождите…' : mode === 'login' ? 'Войти' : 'Зарегистрироваться'}
+              </button>
+            </form>
+          </>
+        )}
       </section>
     </div>
   );

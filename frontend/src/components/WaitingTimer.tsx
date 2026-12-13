@@ -30,18 +30,12 @@ export function WaitingTimer({ order }: { order: Order }) {
   const paid = s.freeLeft === 0;
   return (
     <div className={paid ? 'waiting waiting-paid' : 'waiting'} role="timer" aria-live="off">
-      <IconClock size={18} />
-      <div className="grow stack gap-4">
-        <b>{paid ? 'Платное ожидание' : 'Бесплатное ожидание'}</b>
-        <span className="xs muted">
-          {paid
-            ? `${money(w.ratePerMinute, order.currency)} за каждую начатую минуту`
-            : `${w.freeMinutes} мин бесплатно, затем ${money(w.ratePerMinute, order.currency)}/мин`}
-        </span>
-      </div>
-      <b className="tabular waiting-value">
-        {paid ? `+${money(s.fee, order.currency)}` : mmss(s.freeLeft)}
-      </b>
+      <IconClock size={16} />
+      {paid ? (
+        <span>Платное ожидание: <b className="waiting-value">+{money(s.fee, order.currency)}</b>, {money(w.ratePerMinute, order.currency)} за каждую начатую минуту</span>
+      ) : (
+        <span>Бесплатно ждём ещё <b className="waiting-value">{mmss(s.freeLeft)}</b>, потом {money(w.ratePerMinute, order.currency)}/мин</span>
+      )}
     </div>
   );
 }

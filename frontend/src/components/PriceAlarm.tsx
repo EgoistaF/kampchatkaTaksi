@@ -1,3 +1,4 @@
+import { IconBell } from './icons';
 import { useState } from 'react';
 import { api } from '../api/client';
 import type { Quote } from '../api/types';
@@ -48,14 +49,15 @@ export function PriceAlarm({ quote, onCheaper }: { quote: Quote; onCheaper: () =
   }
   return (
     <div className="alarm">
-      <span className="small">
-        Сейчас высокий спрос: цена × {num(quote.surge.k)}.{' '}
-        {active ? <>Следим за спросом (сейчас k = {num(k)}) — сообщим, когда станет обычным.</> : 'Не спешите — можем подождать за вас.'}
+      <IconBell size={20} />
+      <span className="alarm-text">
+        {active ? <><b>Следим за спросом</b> (сейчас k = {num(k)}) — сообщим, когда станет обычным.</>
+          : <><b>Спрос выше обычного</b> (цена × {num(quote.surge.k)}). Сообщим, когда цена станет ниже.</>}
       </span>
       {active ? (
         <button className="btn btn-sm" onClick={() => setArmedAt(null)}>Не следить</button>
       ) : (
-        <button className="btn btn-sm" onClick={() => setArmedAt(Date.now())}>Сообщить, когда подешевеет</button>
+        <button className="btn btn-sm" aria-label="Сообщить, когда подешевеет" onClick={() => setArmedAt(Date.now())}>Сообщить</button>
       )}
     </div>
   );
