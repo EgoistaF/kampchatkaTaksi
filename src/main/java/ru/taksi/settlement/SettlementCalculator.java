@@ -30,6 +30,17 @@ public final class SettlementCalculator {
         return new Breakdown(amount, service, park, tax, social, fuel, net);
     }
 
+    /**
+     * Гарантия подачи: скидку пассажиру оплачивает сервис из своей комиссии. Пассажир платит меньше
+     * (amount − d), комиссия сервиса уменьшается на d, доли парка, налоги и доход водителя не меняются.
+     * Скидка не больше комиссии — сервис не может «доплатить» за счёт водителя. Баланс статей сохраняется.
+     */
+    public static Breakdown withGuarantee(Breakdown full, BigDecimal discount) {
+        BigDecimal d = discount.setScale(MONEY, RoundingMode.HALF_UP).min(full.serviceFee()).max(BigDecimal.ZERO);
+        return new Breakdown(full.amount().subtract(d), full.serviceFee().subtract(d), full.parkFee(),
+                full.incomeTax(), full.socialFee(), full.fuelCost(), full.driverNet());
+    }
+
     private static BigDecimal share(BigDecimal amount, BigDecimal rate) {
         return amount.multiply(rate).setScale(MONEY, RoundingMode.HALF_UP);
     }

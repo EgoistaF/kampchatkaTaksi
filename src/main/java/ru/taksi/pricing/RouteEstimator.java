@@ -46,6 +46,11 @@ public class RouteEstimator {
                 BigDecimal.valueOf(minutes).setScale(1, RoundingMode.HALF_UP));
     }
 
+    /** Средняя скорость модели — для срока гарантии подачи. */
+    public double avgSpeedKmh() {
+        return props.avgSpeedKmh();
+    }
+
     public record Estimate(BigDecimal distanceKm, BigDecimal durationMin) {
     }
 }

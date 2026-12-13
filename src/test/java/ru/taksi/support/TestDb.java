@@ -28,6 +28,7 @@ public final class TestDb {
         jdbc.update("DELETE FROM account");
         jdbc.update("DELETE FROM login_failure");
         jdbc.update("DELETE FROM ride_settlement");
+        jdbc.update("DELETE FROM order_message");
         jdbc.update("DELETE FROM order_event");
         jdbc.update("DELETE FROM ride_order");
         jdbc.update("DELETE FROM passenger");

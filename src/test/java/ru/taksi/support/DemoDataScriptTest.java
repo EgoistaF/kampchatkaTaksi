@@ -71,7 +71,7 @@ class DemoDataScriptTest {
 
         runDemoScript();   // как Flyway после изменения файла
 
-        assertThat(demoDrivers()).isEqualTo(10);
+        assertThat(demoDrivers()).isEqualTo(21);
         assertThat(jdbc.queryForObject("SELECT id FROM driver WHERE full_name = 'Демо Бишкек 1'", Long.class))
                 .isEqualTo(busyDriver);                                    // тот же водитель, не пересоздан
         assertThat(jdbc.queryForObject("SELECT status FROM driver WHERE id = ?", String.class, busyDriver))
@@ -84,9 +84,9 @@ class DemoDataScriptTest {
     void scriptIsIdempotent() {
         runDemoScript();
         runDemoScript();
-        assertThat(demoDrivers()).isEqualTo(10);
+        assertThat(demoDrivers()).isEqualTo(21);
         assertThat(jdbc.queryForObject(
-                "SELECT count(DISTINCT full_name) FROM driver WHERE full_name LIKE 'Демо %'", Long.class)).isEqualTo(10);
+                "SELECT count(DISTINCT full_name) FROM driver WHERE full_name LIKE 'Демо %'", Long.class)).isEqualTo(21);
     }
 
     /** Свободный демо-водитель, сдвинутый в ходе демонстрации, возвращается на исходную точку из файла. */
@@ -122,6 +122,41 @@ class DemoDataScriptTest {
         assertThat(moscow.greedyTotalPickupMin()).isCloseTo(16.3, org.assertj.core.api.Assertions.within(0.3));
         assertThat(driverName(first)).isEqualTo("Демо Водитель 2");
         assertThat(driverName(second)).isEqualTo("Демо Водитель 1");
+    }
+
+    /**
+     * Риск: тариф есть в справочнике, а свободного демо-водителя в нём нет — на защите заказ «Бизнес»
+     * висит в поиске и через 5 минут отменяется системой. Проверяем каждый активный тариф каждого города.
+     */
+    @Test
+    void everyActiveTariffHasFreeDemoDriver() {
+        runDemoScript();
+        assertThat(jdbc.queryForList(
+                "SELECT t.city_code || '/' || t.code FROM tariff t WHERE t.active AND NOT EXISTS ("
+                        + " SELECT 1 FROM driver d WHERE d.city_code = t.city_code AND d.tariff_code = t.code"
+                        + " AND d.status = 'FREE' AND d.full_name LIKE 'Демо %')", String.class))
+                .isEmpty();
+    }
+
+    /** Пассажиру на защите показываем машину и номер: у каждого демо-водителя они должны быть заполнены. */
+    @Test
+    void everyDemoDriverHasCar() {
+        runDemoScript();
+        assertThat(jdbc.queryForList("SELECT full_name FROM driver WHERE full_name LIKE 'Демо %'"
+                + " AND (car_model IS NULL OR car_color IS NULL OR car_plate IS NULL)", String.class)).isEmpty();
+    }
+
+    /** Заказ в новом тарифе V11 получает водителя своего тарифа, а не «Эконома». */
+    @Test
+    void businessOrderGetsBusinessDriver() {
+        runDemoScript();
+        long passenger = TestDb.insertPassenger(jdbc, "+996555700002");
+        UUID quote = TestDb.insertQuote(jdbc, "BISHKEK", "BUSINESS", 42.8765, 74.6037, TestClockConfig.T0);
+        UUID order = orders.createOrder(passenger, "k", quote).order().id();
+
+        dispatch.runRound();
+
+        assertThat(driverName(order)).isEqualTo("Демо Бишкек 7");
     }
 
     private UUID demoOrder(String phone, double fromLon) {

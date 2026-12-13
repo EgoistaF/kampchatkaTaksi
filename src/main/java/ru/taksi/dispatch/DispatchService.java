@@ -79,7 +79,7 @@ public class DispatchService {
         int expired = expireOffers(now);
 
         List<OrderSnapshot> batch = readTx.execute(s -> orders
-                .findSearchingBatch(PageRequest.of(0, props.maxOrdersPerRound())).stream()
+                .findSearchingBatch(now, PageRequest.of(0, props.maxOrdersPerRound())).stream()
                 .map(OrderSnapshot::of)
                 .toList());
 

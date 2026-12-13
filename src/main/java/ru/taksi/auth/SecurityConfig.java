@@ -77,6 +77,10 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/cities", "/api/v1/tariffs",
                                 "/api/v1/settlements/preview").permitAll()
                         .requestMatchers("/api/v1/quotes", "/api/v1/quotes/*").permitAll()
+                        // «поделиться поездкой»: только чтение, доступ по 256-битному секрету из ссылки
+                        .requestMatchers(HttpMethod.GET, "/api/v1/shared/*").permitAll()
+                        // ценовой будильник: текущий спрос, как и сама цена, доступен до входа
+                        .requestMatchers(HttpMethod.GET, "/api/v1/demand").permitAll()
                         .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**")
                         .permitAll()
                         .requestMatchers("/error").permitAll()

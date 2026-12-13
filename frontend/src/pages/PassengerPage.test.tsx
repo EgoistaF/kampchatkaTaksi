@@ -1,0 +1,313 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PassengerPage } from './PassengerPage';
+
+// Leaflet в jsdom не работает (нет размеров и canvas) — карта здесь не проверяется.
+vi.mock('../components/MapView', () => ({ MapView: () => <div data-testid="map" /> }));
+
+const CITY = { code: 'BISHKEK', name: 'Бишкек', currency: 'KGS', serviceArea: { minLat: 42.8, maxLat: 42.95, minLon: 74.45, maxLon: 74.75 } };
+const CATALOG = {
+  tariffs: [{ city: 'BISHKEK', code: 'ECONOM', name: 'Эконом', currency: 'KGS', supplyPrice: 48, pricePerMin: 3.7, pricePerKm: 10, longPickupFee: 20 }],
+  options: [],
+};
+const QUOTE = {
+  id: 'q1', city: 'BISHKEK', tariff: 'ECONOM', from: { lat: 42.8765, lon: 74.6037 }, to: { lat: 42.8559, lon: 74.586 },
+  distanceKm: 3.52, durationMin: 8.8, surge: { pins: 1, freeCars: 2, k: 1 }, pickup: { distanceKm: 0.5, etaMin: 1.2, longPickup: false },
+  options: [], breakdown: { supply: 48, longPickupFee: 0, ride: 67.76, options: 0, totalExact: 115.76 }, total: 116, currency: 'KGS',
+  createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 300_000).toISOString(), expired: false,
+};
+const ORDER = {
+  id: 'o1', status: 'SEARCHING', quoteId: 'q1', city: 'BISHKEK', tariff: 'ECONOM', from: QUOTE.from, to: QUOTE.to, price: 116,
+  currency: 'KGS', options: [], driver: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  completedAt: null, cancelledAt: null, cancelledBy: null,
+};
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+let orderCalls: RequestInit[] = [];
+let releaseOrder: () => void = () => {};
+
+beforeEach(() => {
+  orderCalls = [];
+  vi.stubGlobal('crypto', { randomUUID: () => 'key-123' });
+  vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => {
+    if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
+    if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(CATALOG));
+    if (url.startsWith('/api/v1/orders?')) return Promise.resolve(json({ items: [], page: 0, size: 10, totalItems: 0, totalPages: 0 }));
+    if (url === '/api/v1/quotes') return Promise.resolve(json(QUOTE, 201));
+    if (url === '/api/v1/orders' && init.method === 'POST') {
+      orderCalls.push(init);
+      return new Promise((r) => { releaseOrder = () => r(json(ORDER, 201)); });
+    }
+    if (url === '/api/v1/orders/o1') return Promise.resolve(json(ORDER));
+    return Promise.resolve(json({}, 404));
+  }));
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('PassengerPage', () => {
+  /** Шаги 1–3: маршрут → цена с формулой → заказ ровно один, с ключом идемпотентности. */
+  it('quotes a demo route and places exactly one order on double click', async () => {
+    render(<PassengerPage token="tok" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Площадь Ала-Тоо → Asia Mall' }));
+    await screen.findByRole('button', { name: /Эконом/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Узнать цену' }));
+
+    expect(await screen.findByText(/P = S \+ k/)).toBeInTheDocument();
+    expect(screen.getByText('Спрос k = 1')).toBeVisible();
+
+    const orderButton = screen.getByRole('button', { name: 'Заказать' });
+    fireEvent.click(orderButton);
+    fireEvent.click(orderButton);
+    expect(orderCalls).toHaveLength(1);
+    expect((orderCalls[0].headers as Record<string, string>)['Idempotency-Key']).toBe('key-123');
+    expect((orderCalls[0].headers as Record<string, string>).Authorization).toBe('Bearer tok');
+
+    await act(async () => releaseOrder());
+    expect(await screen.findByText('Ваш заказ')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Отменить заказ' })).toBeEnabled();
+  });
+
+  it('requires both points before quoting', async () => {
+    render(<PassengerPage token="tok" />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Узнать цену' })).toBeDisabled());
+  });
+});
+
+describe('PassengerPage active ride', () => {
+  /** Демо-сценарий: пассажир должен понять, каким водителем войти, — ссылка ведёт на учётку назначенного водителя. */
+  it('links to the assigned demo driver screen', async () => {
+    const assigned = { ...ORDER, status: 'DRIVER_ASSIGNED', driver: { id: 2, name: 'Демо Бишкек 2', tariff: 'ECONOM', location: null } };
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
+      if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(CATALOG));
+      if (url.startsWith('/api/v1/orders?')) return Promise.resolve(json({ items: [assigned], page: 0, size: 10, totalItems: 1, totalPages: 1 }));
+      return Promise.resolve(json(assigned));
+    }));
+    render(<PassengerPage token="tok" />);
+    const link = await screen.findByRole('link', { name: /Экран водителя/ });
+    expect(link.getAttribute('href')).toContain('#driver=%2B996700000002');
+    expect(screen.getByText('Водитель найден')).toBeInTheDocument();
+  });
+});
+
+describe('PassengerPage geolocation', () => {
+  /** «Я здесь» ставит точку А в текущее местоположение. */
+  it('sets point A from the browser location', async () => {
+    vi.stubGlobal('navigator', { geolocation: { getCurrentPosition: (ok: PositionCallback) =>
+      ok({ coords: { latitude: 42.87, longitude: 74.6 } } as GeolocationPosition) } });
+    render(<PassengerPage token="tok" />);
+    await screen.findByRole('tab', { name: 'Бишкек' });
+    fireEvent.click(screen.getByRole('button', { name: 'Я здесь' }));
+    expect(await screen.findByText('Моё местоположение')).toBeInTheDocument();
+    expect(screen.getByText('42.8700, 74.6000')).toBeInTheDocument();
+  });
+
+  /** Риск: точка вне зоны уходит на сервер и пользователь получает непонятную ошибку валидации. */
+  it('explains when the user is outside the service area', async () => {
+    const fetchSpy = vi.mocked(fetch);
+    vi.stubGlobal('navigator', { geolocation: { getCurrentPosition: (ok: PositionCallback) =>
+      ok({ coords: { latitude: 43.24, longitude: 76.89 } } as GeolocationPosition) } });
+    render(<PassengerPage token="tok" />);
+    await screen.findByRole('tab', { name: 'Бишкек' });
+    const callsBefore = fetchSpy.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Я здесь' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('вне зоны обслуживания');
+    expect(fetchSpy.mock.calls.slice(callsBefore).some(([u]) => String(u).includes('/quotes'))).toBe(false);
+  });
+});
+
+describe('PassengerPage arrival', () => {
+  /** Пассажир должен узнать, что машина приехала, даже если смотрит в другую вкладку. */
+  it('notifies once when the driver arrives', async () => {
+    const notify = await import('../notify');
+    const spy = vi.spyOn(notify, 'notifyPassenger').mockImplementation(() => {});
+    const driver = { id: 2, name: 'Демо Бишкек 2', tariff: 'ECONOM', location: { lat: 42.88, lon: 74.61 },
+      car: { model: 'Hyundai Sonata', color: 'серебристая', plate: '01KG 456 ABB' } };
+    let status = 'DRIVER_EN_ROUTE';
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
+      if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(CATALOG));
+      const o = { ...ORDER, status, driver };
+      if (url.startsWith('/api/v1/orders?')) return Promise.resolve(json({ items: [o], page: 0, size: 10, totalItems: 1, totalPages: 1 }));
+      return Promise.resolve(json(o));
+    }));
+    render(<PassengerPage token="tok" />);
+    expect(await screen.findByText(/км · ≈/)).toBeInTheDocument();   // живое расстояние до машины
+    expect(screen.getByText('Hyundai Sonata, серебристая')).toBeInTheDocument();   // в какую машину садиться
+    expect(screen.getByLabelText('Госномер 01KG 456 ABB')).toBeInTheDocument();
+    status = 'DRIVER_ARRIVED';
+    expect(await screen.findByText('Машина приехала — выходите!', {}, { timeout: 4000 })).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 2500));   // следующий опрос — повторного уведомления нет
+    expect(spy).toHaveBeenCalledTimes(1);
+  }, 10000);
+});
+
+describe('PassengerPage delivery', () => {
+  /** Доставка уходит тарифом DELIVERY и с данными посылки; без телефона получателя цену не запросить. */
+  it('orders a delivery with parcel details', async () => {
+    const calls: { url: string; body?: string }[] = [];
+    const catalog = { ...CATALOG, tariffs: [...CATALOG.tariffs, { ...CATALOG.tariffs[0], code: 'DELIVERY', name: 'Доставка' }] };
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body as string | undefined });
+      if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
+      if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(catalog));
+      if (url.startsWith('/api/v1/orders?')) return Promise.resolve(json({ items: [], page: 0, size: 10, totalItems: 0, totalPages: 0 }));
+      if (url === '/api/v1/quotes') return Promise.resolve(json(QUOTE, 201));
+      const delivered = { ...ORDER, delivery: { item: 'Ключи', recipientName: 'Айгуль', recipientPhone: '+996555123456', comment: null } };
+      if (url === '/api/v1/orders') return Promise.resolve(json(delivered, 201));
+      if (url.includes('/messages')) return Promise.resolve(json([]));
+      return Promise.resolve(json(delivered));   // опрос заказа
+    }));
+    render(<PassengerPage token="tok" />);
+    fireEvent.click(await screen.findByRole('tab', { name: /Доставка/ }));
+    expect(screen.queryByRole('group', { name: 'Тариф' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Площадь Ала-Тоо/ }));
+    fireEvent.change(screen.getByLabelText('Что везём'), { target: { value: 'Ключи' } });
+    fireEvent.change(screen.getByLabelText('Имя получателя'), { target: { value: 'Айгуль' } });
+    fireEvent.change(screen.getByLabelText('Телефон получателя'), { target: { value: '8555' } });
+    expect(screen.getByRole('button', { name: /Узнать цену/ })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Телефон получателя'), { target: { value: '+996555123456' } });
+    fireEvent.click(screen.getByRole('button', { name: /Узнать цену/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Заказать' }));
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/v1/orders' && c.body?.includes('"delivery"'))).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.url === '/api/v1/quotes')!.body!).tariff).toBe('DELIVERY');
+    expect(JSON.parse(calls.find((c) => c.url === '/api/v1/orders')!.body!).delivery)
+      .toEqual({ item: 'Ключи', recipientName: 'Айгуль', recipientPhone: '+996555123456', comment: null });
+    expect(await screen.findByText('Ключи')).toBeInTheDocument();   // карточка посылки в активном заказе
+  });
+});
+
+describe('PassengerPage ride for someone else', () => {
+  /** Заказ другому: в запросе rider и PIN; заказчик видит PIN, чтобы передать его пассажиру. */
+  it('sends rider with PIN and shows the PIN', async () => {
+    const calls: { url: string; body?: string }[] = [];
+    const placed = { ...ORDER, rider: { name: 'Айша', phone: '+996555777888' }, pinRequired: true, boardingPin: '4821' };
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body as string | undefined });
+      if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
+      if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(CATALOG));
+      if (url.startsWith('/api/v1/orders?')) return Promise.resolve(json({ items: [], page: 0, size: 10, totalItems: 0, totalPages: 0 }));
+      if (url === '/api/v1/quotes') return Promise.resolve(json(QUOTE, 201));
+      if (url === '/api/v1/orders') return Promise.resolve(json(placed, 201));
+      if (url.includes('/messages')) return Promise.resolve(json([]));
+      return Promise.resolve(json(placed));
+    }));
+    render(<PassengerPage token="tok" />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Другой человек' }));
+    expect(screen.getByRole('checkbox')).toBeChecked();   // для другого PIN обязателен
+    expect(screen.getByRole('checkbox')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /Площадь Ала-Тоо/ }));
+    fireEvent.change(screen.getByLabelText('Имя пассажира'), { target: { value: 'Айша' } });
+    expect(screen.getByRole('button', { name: /Узнать цену/ })).toBeDisabled();   // нет телефона
+    fireEvent.change(screen.getByLabelText('Телефон пассажира'), { target: { value: '+996555777888' } });
+    fireEvent.click(screen.getByRole('button', { name: /Узнать цену/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Заказать' }));
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/v1/orders')).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.url === '/api/v1/orders')!.body!))
+      .toMatchObject({ rider: { name: 'Айша', phone: '+996555777888' }, boardingPin: true });
+    expect(await screen.findByLabelText('PIN посадки 4821')).toBeInTheDocument();
+    expect(screen.getByText('Поедет: Айша')).toBeInTheDocument();
+  });
+});
+
+describe('PassengerPage after the ride', () => {
+  /** Опоздавшая машина — скидка видна; чаевые уходят водителю одним нажатием и только один раз. */
+  it('shows guarantee discount and sends a tip', async () => {
+    const posts: { url: string; body?: string }[] = [];
+    const done = { ...ORDER, status: 'COMPLETED', completedAt: new Date().toISOString(), total: 104,
+      guarantee: { pickupDeadline: new Date().toISOString(), discount: 12 } };
+    let current: Record<string, unknown> = { ...done, status: 'IN_PROGRESS' };   // поездка идёт, потом завершится
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts.push({ url, body: init.body as string });
+        return Promise.resolve(json({ orderId: 'o1', tip: 20, currency: 'KGS' }));
+      }
+      if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
+      if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(CATALOG));
+      if (url.startsWith('/api/v1/orders?')) return Promise.resolve(json({ items: [current], page: 0, size: 10, totalItems: 1, totalPages: 1 }));
+      if (url.includes('/messages')) return Promise.resolve(json([]));
+      return Promise.resolve(json(current));
+    }));
+    render(<PassengerPage token="tok" />);
+    expect(await screen.findByText((_, el) => el?.classList.contains('guarantee-hit') === true
+      && el.textContent === 'Машина опоздала — по гарантии подачи скидка 12 сом за счёт сервиса')).toBeInTheDocument();   // уже в пути
+    current = done;
+    expect(await screen.findByText(/Чаевые водителю/, {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByText(/скидка 12 сом за счёт сервиса/)).toBeInTheDocument();   // и в итоге поездки
+    fireEvent.click(screen.getByRole('button', { name: '+20 сом' }));
+    expect(await screen.findByText(/получит водитель целиком/)).toBeInTheDocument();
+    expect(posts).toEqual([{ url: '/api/v1/orders/o1/tip', body: '{"amount":20}' }]);
+    expect(screen.queryByRole('button', { name: '+50 сом' })).not.toBeInTheDocument();   // второй раз не оставить
+  }, 10000);
+});
+
+describe('PassengerPage car services', () => {
+  /** Помощь на дороге — одна точка: без точки Б, в заказе машина и вид помощи. */
+  it('orders road help at one point', async () => {
+    const calls: { url: string; body?: string }[] = [];
+    const t0 = CATALOG.tariffs[0];
+    const catalog = { ...CATALOG, tariffs: [...CATALOG.tariffs,
+      { ...t0, code: 'SOBER', name: 'Трезвый водитель', supplyPrice: 1000 },
+      { ...t0, code: 'ROADHELP', name: 'Помощь на дороге', supplyPrice: 500, pointService: true },
+      { ...t0, code: 'TOW', name: 'Эвакуатор', supplyPrice: 1000 }] };
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body as string | undefined });
+      if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
+      if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(catalog));
+      if (url.startsWith('/api/v1/orders?')) return Promise.resolve(json({ items: [], page: 0, size: 10, totalItems: 0, totalPages: 0 }));
+      if (url === '/api/v1/quotes') return Promise.resolve(json({ ...QUOTE, tariff: 'ROADHELP', total: 500, to: QUOTE.from }, 201));
+      const placed = { ...ORDER, tariff: 'ROADHELP', clientCar: { model: 'Honda Fit', plate: '01KG 1 A', helpType: 'FUEL' } };
+      if (url === '/api/v1/orders') return Promise.resolve(json(placed, 201));
+      if (url.includes('/messages')) return Promise.resolve(json([]));
+      return Promise.resolve(json(placed));
+    }));
+    render(<PassengerPage token="tok" />);
+    fireEvent.click(await screen.findByRole('tab', { name: /Автопомощь/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Бензин/ }));
+    expect(screen.queryByRole('button', { name: 'Точка Б — куда' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Площадь Ала-Тоо/ }));
+    fireEvent.change(screen.getByLabelText('Марка и модель'), { target: { value: 'Honda Fit' } });
+    fireEvent.change(screen.getByLabelText('Госномер'), { target: { value: '01KG 1 A' } });
+    fireEvent.click(screen.getByRole('button', { name: /Узнать цену/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Заказать' }));
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/v1/orders')).toBe(true));
+    const q = JSON.parse(calls.find((c) => c.url === '/api/v1/quotes')!.body!);
+    expect(q.tariff).toBe('ROADHELP');
+    expect(q.to).toBeUndefined();
+    expect(JSON.parse(calls.find((c) => c.url === '/api/v1/orders')!.body!).car)
+      .toEqual({ model: 'Honda Fit', plate: '01KG 1 A', transmission: null, helpType: 'FUEL' });
+    expect(await screen.findByText('Помощь: доставка бензина')).toBeInTheDocument();
+  });
+});
+
+describe('PassengerPage scheduled ride', () => {
+  /** «Ко времени»: время уходит в заказ, а экран честно говорит, что поиск ещё не начался. */
+  it('schedules a ride and shows when the search starts', async () => {
+    const calls: { url: string; body?: string }[] = [];
+    const at = new Date(Date.now() + 60 * 60_000);
+    const placed = { ...ORDER, scheduledAt: at.toISOString(), searchFrom: new Date(at.getTime() - 15 * 60_000).toISOString() };
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body as string | undefined });
+      if (url === '/api/v1/cities') return Promise.resolve(json([CITY]));
+      if (url.startsWith('/api/v1/tariffs')) return Promise.resolve(json(CATALOG));
+      if (url.startsWith('/api/v1/orders?')) return Promise.resolve(json({ items: [], page: 0, size: 10, totalItems: 0, totalPages: 0 }));
+      if (url === '/api/v1/quotes') return Promise.resolve(json(QUOTE, 201));
+      if (url === '/api/v1/orders') return Promise.resolve(json(placed, 201));
+      if (url.includes('/messages')) return Promise.resolve(json([]));
+      return Promise.resolve(json(placed));
+    }));
+    render(<PassengerPage token="tok" />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Ко времени' }));
+    expect(screen.getByLabelText('Подать машину')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Площадь Ала-Тоо/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Узнать цену/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Заказать' }));
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/v1/orders')).toBe(true));
+    const sent = JSON.parse(calls.find((c) => c.url === '/api/v1/orders')!.body!).scheduledAt;
+    expect(Math.abs(Date.parse(sent) - (Date.now() + 60 * 60_000))).toBeLessThan(2 * 60_000);   // ≈ через час
+    expect(await screen.findByText(/Поездка запланирована на/)).toBeInTheDocument();
+    expect(screen.getByText(/Поиск водителя начнётся в/)).toBeInTheDocument();
+  });
+});

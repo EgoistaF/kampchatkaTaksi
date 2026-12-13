@@ -355,7 +355,7 @@ class AccessControlIntegrationTest {
     void demoDriversGetAccountsOnce() throws Exception {
         new ResourceDatabasePopulator(new ClassPathResource("db/demo/R__demo_drivers.sql")).execute(dataSource);
         DemoDriverAccounts demo = new DemoDriverAccounts(jdbc, accounts, encoder, clock);
-        assertThat(demo.ensureAccounts()).isEqualTo(10);
+        assertThat(demo.ensureAccounts()).isEqualTo(21);
         assertThat(demo.ensureAccounts()).isZero();
 
         String token = login("+996700000001", DemoDriverAccounts.PASSWORD);

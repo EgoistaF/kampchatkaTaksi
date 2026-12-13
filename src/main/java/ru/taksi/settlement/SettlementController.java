@@ -29,9 +29,11 @@ import static ru.taksi.api.ApiErrors.PROBLEM_JSON;
 public class SettlementController {
 
     private final SettlementService service;
+    private final TipService tips;
 
-    public SettlementController(SettlementService service) {
+    public SettlementController(SettlementService service, TipService tips) {
         this.service = service;
+        this.tips = tips;
     }
 
     @GetMapping("/api/v1/driver/orders/{id}/settlement")
@@ -80,5 +82,25 @@ public class SettlementController {
             @Parameter(description = "Ставка таксопарка, доля (0.03 = 3%; 0 — без парка)", example = "0.03")
             @RequestParam(defaultValue = "0.03") BigDecimal parkRate) {
         return service.preview(city, tariff, price, km, parkRate);
+    }
+
+    public record TipRequest(@io.swagger.v3.oas.annotations.media.Schema(example = "20") BigDecimal amount) {
+    }
+
+    @org.springframework.web.bind.annotation.PostMapping("/api/v1/orders/{id}/tip")
+    @Operation(summary = "Оставить чаевые", description = "Только заказчик, после завершения, один раз, в течение суток. "
+            + "Чаевые идут водителю целиком — без комиссии сервиса и доли парка.")
+    @ApiResponse(responseCode = "200", description = "Чаевые сохранены")
+    @ApiResponse(responseCode = "409", description = "TIP_NOT_ALLOWED, TIP_ALREADY_SET",
+            content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(responseCode = "422", description = "TIP_OUT_OF_RANGE",
+            content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiErrors.Unauthorized
+    @ApiErrors.Forbidden
+    @ApiErrors.OrderNotFound
+    public TipService.TipResponse tip(@AuthenticationPrincipal AuthenticatedAccount me,
+                                      @org.springframework.web.bind.annotation.PathVariable java.util.UUID id,
+                                      @org.springframework.web.bind.annotation.RequestBody TipRequest body) {
+        return tips.tip(me.requirePassengerId(), id, body.amount());
     }
 }

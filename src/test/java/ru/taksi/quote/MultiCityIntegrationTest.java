@@ -175,7 +175,8 @@ class MultiCityIntegrationTest {
     void tariffsCanBeFilteredByCity() throws Exception {
         mvc.perform(get("/api/v1/tariffs").param("city", "BISHKEK"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.tariffs.length()").value(2))
+                .andExpect(jsonPath("$.tariffs.length()").value(9))   // Эконом, Комфорт + три V11 + Доставка V14 + три автоуслуги V19
+                .andExpect(jsonPath("$.tariffs[?(@.code=='BUSINESS')].name").value("Бизнес"))
                 .andExpect(jsonPath("$.tariffs[?(@.code=='ECONOM')].supplyPrice").value(48.0))
                 .andExpect(jsonPath("$.tariffs[?(@.code=='ECONOM')].pricePerKm").value(10.0))
                 .andExpect(jsonPath("$.tariffs[?(@.code=='ECONOM')].pricePerMin").value(3.7))

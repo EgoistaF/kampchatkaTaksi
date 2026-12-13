@@ -69,7 +69,7 @@ public class TariffController {
                         .filter(t -> active.containsKey(t.getCityCode()))
                         .map(t -> new TariffDto(t.getCityCode(), t.getCode(), t.getName(),
                                 active.get(t.getCityCode()).getCurrency(), t.getSupplyPrice(),
-                                t.getPricePerMin(), t.getPricePerKm(), t.getLongPickupFee()))
+                                t.getPricePerMin(), t.getPricePerKm(), t.getLongPickupFee(), t.isPointService()))
                         .toList(),
                 optionList.stream()
                         .filter(o -> active.containsKey(o.getCityCode()))
@@ -82,7 +82,9 @@ public class TariffController {
     }
 
     public record TariffDto(String city, String code, String name, String currency, BigDecimal supplyPrice,
-                            BigDecimal pricePerMin, BigDecimal pricePerKm, BigDecimal longPickupFee) {
+                            BigDecimal pricePerMin, BigDecimal pricePerKm, BigDecimal longPickupFee,
+                            @io.swagger.v3.oas.annotations.media.Schema(description = "Услуга в одной точке — точка Б не нужна")
+                            boolean pointService) {
     }
 
     public record OptionDto(String city, String code, String name, String currency, BigDecimal price) {

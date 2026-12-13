@@ -39,7 +39,8 @@ public final class QuoteDtos {
              "tariff":"ECONOM","options":["CHILD_SEAT"]}""")
     public record CreateQuoteRequest(
             @NotNull @Valid PointDto from,
-            @NotNull @Valid PointDto to,
+            @io.swagger.v3.oas.annotations.media.Schema(description = "Не нужна для услуг в одной точке (pointService)")
+            @Valid PointDto to,
             @NotBlank @Size(max = 32) String tariff,
             @Size(max = 10) List<@NotBlank @Pattern(regexp = "[A-Z_]{1,32}") String> options
     ) {

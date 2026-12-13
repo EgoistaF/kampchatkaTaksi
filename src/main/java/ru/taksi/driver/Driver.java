@@ -42,6 +42,13 @@ public class Driver {
 
     private Double lon;
 
+    @Column(name = "car_model")
+    private String carModel;
+    @Column(name = "car_color")
+    private String carColor;
+    @Column(name = "car_plate")
+    private String carPlate;
+
     protected Driver() {
     }
 
@@ -74,6 +81,18 @@ public class Driver {
 
     public Long getId() {
         return id;
+    }
+
+    public String getCarModel() {
+        return carModel;
+    }
+
+    public String getCarColor() {
+        return carColor;
+    }
+
+    public String getCarPlate() {
+        return carPlate;
     }
 
     public String getFullName() {

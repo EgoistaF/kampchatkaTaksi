@@ -71,9 +71,12 @@ public class DemoDriverAccounts implements ApplicationRunner {
 
     private static Map<String, String> phones() {
         Map<String, String> m = new LinkedHashMap<>();
-        for (int i = 1; i <= 5; i++) {
+        for (int i = 1; i <= 9; i++) {   // 6–8 — водители тарифов V11, 9 — курьер доставки (V14)
             m.put("Демо Бишкек " + i, "+99670000000" + i);
             m.put("Демо Водитель " + i, "+7900000000" + i);
+        }
+        for (int i = 10; i <= 12; i++) {   // автоуслуги V19 — только Бишкек: трезвый водитель, помощь, эвакуатор
+            m.put("Демо Бишкек " + i, "+9967000000" + i);
         }
         return Map.copyOf(m);
     }

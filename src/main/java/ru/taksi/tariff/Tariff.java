@@ -41,6 +41,10 @@ public class Tariff {
     @Column(nullable = false)
     private boolean active;
 
+    /** Услуга в одной точке (помощь на дороге): цена без поездки, точка Б не нужна. */
+    @Column(name = "point_service", nullable = false)
+    private boolean pointService;
+
     protected Tariff() {
     }
 
@@ -75,6 +79,10 @@ public class Tariff {
     /** Комиссия сервиса с цены поездки (доля, 0.2237 = 22,37%). */
     public BigDecimal getServiceCommissionRate() {
         return serviceCommissionRate;
+    }
+
+    public boolean isPointService() {
+        return pointService;
     }
 
     public boolean isActive() {

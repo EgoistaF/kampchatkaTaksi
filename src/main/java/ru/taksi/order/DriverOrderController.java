@@ -133,14 +133,16 @@ public class DriverOrderController {
     }
 
     @PostMapping("/orders/{id}/start")
-    @Operation(summary = "Начать поездку", description = "DRIVER_ARRIVED → IN_PROGRESS")
+    @Operation(summary = "Начать поездку", description = "DRIVER_ARRIVED → IN_PROGRESS. Если pinRequired — тело {\"pin\":\"1234\"}: "
+            + "PIN называет пассажир. 422 WRONG_PIN (осталось попыток), 409 PIN_LOCKED после 5 неверных.")
     @ApiResponse(responseCode = "200", description = "Поездка началась")
     @ApiErrors.Unauthorized
     @ApiErrors.Forbidden
     @ApiErrors.OrderNotFound
     @ApiErrors.InvalidTransition
-    public OrderResponse start(@AuthenticationPrincipal AuthenticatedAccount me, @PathVariable UUID id) {
-        return orders.driverAction(me.requireDriverId(), id, OrderAction.START);
+    public OrderResponse start(@AuthenticationPrincipal AuthenticatedAccount me, @PathVariable UUID id,
+                               @RequestBody(required = false) OrderDtos.StartRequest body) {
+        return orders.startWithPin(me.requireDriverId(), id, body == null ? null : body.pin());
     }
 
     @PostMapping("/orders/{id}/complete")

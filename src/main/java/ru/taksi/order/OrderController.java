@@ -58,14 +58,15 @@ public class OrderController {
     @ApiErrors.Forbidden
     @ApiResponse(responseCode = "409", description = "QUOTE_ALREADY_USED, ACTIVE_ORDER_EXISTS, IDEMPOTENCY_KEY_REUSED",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
-    @ApiResponse(responseCode = "422", description = "QUOTE_NOT_FOUND, QUOTE_EXPIRED",
+    @ApiResponse(responseCode = "422", description = "QUOTE_NOT_FOUND, QUOTE_EXPIRED, DELIVERY_DETAILS_REQUIRED, DELIVERY_NOT_ALLOWED, CAR_REQUIRED, CAR_NOT_ALLOWED",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
     public ResponseEntity<OrderResponse> create(
             @AuthenticationPrincipal AuthenticatedAccount me,
             @Parameter(description = "Ключ идемпотентности, 1–64 символа [A-Za-z0-9_-]")
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody CreateOrderRequest request) {
-        CreateResult result = service.createOrder(me.requirePassengerId(), idempotencyKey, request.quoteId());
+        CreateResult result = service.createOrder(me.requirePassengerId(), idempotencyKey, request.quoteId(),
+                request.delivery(), request.rider(), request.wantsPin(), request.car(), request.scheduledAt());
         if (!result.created()) {
             return ResponseEntity.ok(result.order());
         }

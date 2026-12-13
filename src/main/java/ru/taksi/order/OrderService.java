@@ -38,6 +38,12 @@ import java.util.regex.Pattern;
 public class OrderService {
 
     public static final int MAX_PAGE_SIZE = 50;
+    public static final int MAX_PIN_ATTEMPTS = 5;
+    /** Поездка на время: поиск водителя начинается за 15 мин; заказать можно от 20 мин до 7 дней вперёд. */
+    public static final java.time.Duration SEARCH_LEAD = java.time.Duration.ofMinutes(15);
+    public static final java.time.Duration MIN_SCHEDULE_AHEAD = java.time.Duration.ofMinutes(20);
+    public static final java.time.Duration MAX_SCHEDULE_AHEAD = java.time.Duration.ofDays(7);
+    private static final java.security.SecureRandom PIN_RANDOM = new java.security.SecureRandom();
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
     private final RideOrderRepository orders;
@@ -49,10 +55,13 @@ public class OrderService {
     private final SettlementService settlements;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final ru.taksi.tariff.TariffRepository tariffs;
 
     public OrderService(RideOrderRepository orders, OrderEventRepository events, PriceQuoteRepository quotes,
                         PassengerRepository passengers, DriverRepository drivers, RouteEstimator routeEstimator,
-                        SettlementService settlements, PlatformTransactionManager txManager, Clock clock) {
+                        SettlementService settlements, PlatformTransactionManager txManager, Clock clock,
+                        ru.taksi.tariff.TariffRepository tariffs) {
+        this.tariffs = tariffs;
         this.orders = orders;
         this.events = events;
         this.quotes = quotes;
@@ -72,18 +81,35 @@ public class OrderService {
      * транзакции читаем победителя и отвечаем так же, как ответили бы на обычный повтор.
      */
     public CreateResult createOrder(Long passengerId, String idempotencyKey, UUID quoteId) {
+        return createOrder(passengerId, idempotencyKey, quoteId, null);
+    }
+
+    /** То же для доставки: {@code delivery} обязателен для тарифа DELIVERY и запрещён для остальных. */
+    public CreateResult createOrder(Long passengerId, String idempotencyKey, UUID quoteId,
+                                    DeliveryDetails.Request delivery) {
+        return createOrder(passengerId, idempotencyKey, quoteId, delivery, null, false, null, null);
+    }
+
+    /**
+     * Полная форма: {@code rider} — заказ для другого человека (тогда PIN обязателен),
+     * {@code withPin} — защитить посадку PIN-кодом.
+     */
+    public CreateResult createOrder(Long passengerId, String idempotencyKey, UUID quoteId,
+                                    DeliveryDetails.Request delivery, OrderDtos.Rider rider, boolean withPin,
+                                    ClientCar.Request car, Instant scheduledAt) {
         if (idempotencyKey == null || !IDEMPOTENCY_KEY.matcher(idempotencyKey).matches()) {
             throw new DomainException(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY",
                     "Idempotency-Key: 1–64 символа из A–Z, a–z, 0–9, '-', '_'");
         }
         try {
-            return tx.execute(s -> doCreate(passengerId, idempotencyKey, quoteId));
+            return tx.execute(s -> doCreate(passengerId, idempotencyKey, quoteId, delivery, rider, withPin || rider != null, car, scheduledAt));
         } catch (DataIntegrityViolationException e) {
             return tx.execute(s -> resolveCreateConflict(passengerId, idempotencyKey, quoteId, e));
         }
     }
 
-    private CreateResult doCreate(Long passengerId, String key, UUID quoteId) {
+    private CreateResult doCreate(Long passengerId, String key, UUID quoteId, DeliveryDetails.Request delivery,
+                                  OrderDtos.Rider rider, boolean withPin, ClientCar.Request car, Instant scheduledAt) {
         requirePassenger(passengerId);
         Optional<RideOrder> existing = orders.findByPassengerIdAndIdempotencyKey(passengerId, key);
         if (existing.isPresent()) {
@@ -98,6 +124,16 @@ public class OrderService {
             throw new DomainException(HttpStatus.UNPROCESSABLE_ENTITY, "QUOTE_EXPIRED",
                     "Срок действия цены истёк — запросите новую цену");
         }
+        boolean isDelivery = DeliveryDetails.TARIFF.equals(quote.getTariffCode());
+        if (isDelivery && delivery == null) {
+            throw new DomainException(HttpStatus.UNPROCESSABLE_ENTITY, "DELIVERY_DETAILS_REQUIRED",
+                    "Для доставки укажите, что везём, и получателя");
+        }
+        if (!isDelivery && delivery != null) {
+            throw new DomainException(HttpStatus.UNPROCESSABLE_ENTITY, "DELIVERY_NOT_ALLOWED",
+                    "Данные посылки — только для тарифа «Доставка»");
+        }
+        ClientCar.validate(quote.getTariffCode(), car);
         if (orders.existsByQuoteId(quoteId)) {
             return replayOrThrow(passengerId, key, quoteId, quoteAlreadyUsed());
         }
@@ -106,9 +142,28 @@ public class OrderService {
         }
 
         RideOrder order = new RideOrder(UUID.randomUUID(), passengerId, quote, key, now);
+        if (delivery != null) {
+            order.attachDelivery(new DeliveryDetails(delivery));
+        }
+        if (car != null) {
+            order.attachClientCar(new ClientCar(car));
+        }
+        if (scheduledAt != null) {
+            if (scheduledAt.isBefore(now.plus(MIN_SCHEDULE_AHEAD)) || scheduledAt.isAfter(now.plus(MAX_SCHEDULE_AHEAD))) {
+                throw new DomainException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_SCHEDULE",
+                        "Время подачи — не раньше чем через 20 минут и не позже чем через 7 дней");
+            }
+            order.schedule(scheduledAt, scheduledAt.minus(SEARCH_LEAD));
+        }
+        if (rider != null) {
+            order.setRider(rider.name().strip(), rider.phone().strip());
+        }
+        if (withPin) {
+            order.protectWithPin(String.format("%04d", PIN_RANDOM.nextInt(10_000)));
+        }
         orders.saveAndFlush(order);
         events.save(new OrderEvent(order.getId(), OrderAction.CREATE, null, order.getStatus(), null, now));
-        return new CreateResult(OrderResponse.of(order), true);
+        return new CreateResult(OrderResponse.forPassenger(order), true);
     }
 
     /**
@@ -142,13 +197,13 @@ public class OrderService {
             throw new DomainException(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_REUSED",
                     "Этот Idempotency-Key уже использован для другого заказа");
         }
-        return new CreateResult(OrderResponse.of(existing), false);
+        return new CreateResult(OrderResponse.forPassenger(existing), false);
     }
 
     @Transactional(readOnly = true)
     public OrderResponse getOrder(Long passengerId, UUID orderId) {
         requirePassenger(passengerId);
-        return orders.findOwned(orderId, passengerId).map(OrderResponse::of).orElseThrow(OrderService::orderNotFound);
+        return orders.findOwned(orderId, passengerId).map(OrderResponse::forPassenger).orElseThrow(OrderService::orderNotFound);
     }
 
     @Transactional(readOnly = true)
@@ -159,7 +214,7 @@ public class OrderService {
                     "page >= 0, size от 1 до " + MAX_PAGE_SIZE);
         }
         Page<RideOrder> result = orders.findPageByPassenger(passengerId, PageRequest.of(page, size));
-        return new OrderPage(result.map(OrderResponse::of).getContent(), page, size,
+        return new OrderPage(result.map(OrderResponse::forPassenger).getContent(), page, size,
                 result.getTotalElements(), result.getTotalPages());
     }
 
@@ -171,10 +226,10 @@ public class OrderService {
                 .filter(o -> o.getPassengerId().equals(passengerId))
                 .orElseThrow(OrderService::orderNotFound);
         if (order.getStatus() == OrderStatus.CANCELLED) {
-            return OrderResponse.of(order);
+            return OrderResponse.forPassenger(order);
         }
         transition(order, OrderAction.PASSENGER_CANCEL, null);
-        return OrderResponse.of(order);
+        return OrderResponse.forPassenger(order);
     }
 
     // ---------------------------------------------------------------- водитель
@@ -195,8 +250,53 @@ public class OrderService {
         if (action.isRepeatSafe() && order.getStatus() == action.target()) {
             return OrderResponse.of(order);
         }
+        if (action == OrderAction.START && order.getBoardingPin() != null) {
+            throw new DomainException(HttpStatus.UNPROCESSABLE_ENTITY, "PIN_REQUIRED",
+                    "Посадка защищена PIN-кодом — спросите его у пассажира");
+        }
         transition(order, action, null);
         return OrderResponse.of(order);
+    }
+
+    /**
+     * «Начать поездку» с проверкой PIN. Неверная попытка сохраняется (отдельной фиксацией, до ответа с ошибкой),
+     * иначе откат транзакции обнулял бы счётчик и перебор 10 000 вариантов был бы бесплатным.
+     */
+    public OrderResponse startWithPin(Long driverId, UUID orderId, String pin) {
+        PinCheck check = tx.execute(s -> {
+            requireDriver(driverId);
+            RideOrder order = orders.findForUpdate(orderId)
+                    .filter(o -> o.isAssignedTo(driverId))
+                    .orElseThrow(OrderService::orderNotFound);
+            if (order.getStatus() == OrderStatus.IN_PROGRESS) {
+                return new PinCheck(OrderResponse.of(order), 0);   // повтор после обрыва сети
+            }
+            if (order.getBoardingPin() == null) {
+                transition(order, OrderAction.START, null);
+                return new PinCheck(OrderResponse.of(order), 0);
+            }
+            if (order.getPinAttempts() >= MAX_PIN_ATTEMPTS) {
+                return new PinCheck(null, -1);
+            }
+            if (!order.getBoardingPin().equals(pin == null ? "" : pin.strip())) {
+                order.failPinAttempt();
+                return new PinCheck(null, MAX_PIN_ATTEMPTS - order.getPinAttempts());
+            }
+            transition(order, OrderAction.START, null);
+            return new PinCheck(OrderResponse.of(order), 0);
+        });
+        if (check.order() != null) {
+            return check.order();
+        }
+        if (check.attemptsLeft() <= 0) {
+            throw new DomainException(HttpStatus.CONFLICT, "PIN_LOCKED",
+                    "PIN введён неверно " + MAX_PIN_ATTEMPTS + " раз. Свяжитесь с пассажиром через чат или отмените заказ");
+        }
+        throw new DomainException(HttpStatus.UNPROCESSABLE_ENTITY, "WRONG_PIN",
+                "Неверный PIN. Осталось попыток: " + check.attemptsLeft());
+    }
+
+    private record PinCheck(OrderResponse order, int attemptsLeft) {
     }
 
     @Transactional(readOnly = true)
@@ -260,8 +360,9 @@ public class OrderService {
     public boolean expireSearch(UUID orderId, Instant searchingBefore) {
         RideOrder order = orders.findForUpdate(orderId).orElse(null);
         if (order == null || order.getStatus() != OrderStatus.SEARCHING
-                || !order.getUpdatedAt().isBefore(searchingBefore)) {
-            return false;
+                || !order.getUpdatedAt().isBefore(searchingBefore)
+                || (order.getSearchFrom() != null && !order.getSearchFrom().isBefore(searchingBefore))) {
+            return false;   // поездка на время: 5 минут поиска считаются от начала поиска, а не от оформления
         }
         transition(order, OrderAction.SEARCH_TIMEOUT, null);
         return true;
@@ -299,8 +400,25 @@ public class OrderService {
             case SEARCH_TIMEOUT -> {
                 // в SEARCHING водителя нет (CHECK ride_order_searching_no_driver) — освобождать некого
             }
+            case ACCEPT -> {
+                // гарантия подачи: обещаем приехать за прогноз (км подачи / средняя скорость) + запас
+                if (order.getPickupKm() != null) {
+                    Instant deadline = PickupGuarantee.deadline(now, order.getPickupKm(), routeEstimator.avgSpeedKmh());
+                    // поездка на время: обещаем быть к назначенному времени (+ запас), а не «как можно скорее»
+                    if (order.getScheduledAt() != null && order.getScheduledAt().plus(PickupGuarantee.GRACE).isAfter(deadline)) {
+                        deadline = order.getScheduledAt().plus(PickupGuarantee.GRACE);
+                    }
+                    order.promisePickup(deadline);
+                }
+            }
+            case ARRIVE -> {
+                // ставка ожидания фиксируется сейчас: смена тарифа во время ожидания пассажира не касается
+                PriceQuote q = order.getQuote();
+                order.fixWaitingRate(tariffs.findById(new ru.taksi.tariff.CityScopedId(q.getCityCode(), q.getTariffCode()))
+                        .orElseThrow().getPricePerMin());
+            }
             default -> {
-                // ACCEPT, ARRIVE, START: водитель остаётся BUSY
+                // ACCEPT, START: водитель остаётся BUSY (плату за ожидание START считает в RideOrder.apply)
             }
         }
         Long eventDriver = driverToAssign != null ? driverToAssign.getId() : current != null ? current.getId() : null;

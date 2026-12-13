@@ -27,7 +27,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
-/** Шаги 7–8 (слайд 4): пассажир платит цену из quote, деньги раскладываются по статьям (слайды 9–10). */
+/** Шаги 7–8 (слайд 4): пассажир платит цену из quote (+ платное ожидание), деньги раскладываются по статьям (слайды 9–10). */
 @Service
 public class SettlementService {
 
@@ -65,12 +65,13 @@ public class SettlementService {
                 : parks.findById(driver.getParkId()).map(TaxiPark::getCommissionRate).orElse(BigDecimal.ZERO);
         BigDecimal pickupKm = order.getPickupKm() == null ? BigDecimal.ZERO : order.getPickupKm();
 
-        Input in = new Input(quote.getTotal(), tariff.getServiceCommissionRate(), parkRate,
+        Input in = new Input(order.grossPrice(), tariff.getServiceCommissionRate(), parkRate,   // с платным ожиданием
                 city.getIncomeTaxRate(), city.getSocialContributionRate(),
                 quote.getDistanceKm().add(pickupKm), city.getFuelCostPerKm());
-        Breakdown b = SettlementCalculator.calculate(in);
+        Breakdown full = SettlementCalculator.calculate(in);
+        Breakdown b = SettlementCalculator.withGuarantee(full, order.getGuaranteeDiscount());   // скидка — из комиссии сервиса
         return settlements.save(new RideSettlement(order.getId(), driver.getId(), driver.getParkId(),
-                quote.getCurrency(), city.getIncomeTaxName(), in, b, now));
+                quote.getCurrency(), city.getIncomeTaxName(), in, b, full.amount().subtract(b.amount()), now));
     }
 
     /** Детализация поездки — только водителю этого заказа; чужая — 404. */

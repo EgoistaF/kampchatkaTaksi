@@ -71,11 +71,26 @@ public class RideSettlement {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    /** Скидка гарантии подачи — за счёт комиссии сервиса. */
+    @Column(name = "guarantee_discount", nullable = false, updatable = false)
+    private BigDecimal guaranteeDiscount = BigDecimal.ZERO;
+    /** Чаевые: вне amount, без комиссий и налогов сервиса — водителю целиком. */
+    @Column(nullable = false)
+    private BigDecimal tip = BigDecimal.ZERO;
+    @Column(name = "tipped_at")
+    private Instant tippedAt;
+
     protected RideSettlement() {
     }
 
     public RideSettlement(UUID orderId, Long driverId, Long parkId, String currency, String incomeTaxName,
                           Input in, Breakdown b, Instant createdAt) {
+        this(orderId, driverId, parkId, currency, incomeTaxName, in, b, BigDecimal.ZERO, createdAt);
+    }
+
+    public RideSettlement(UUID orderId, Long driverId, Long parkId, String currency, String incomeTaxName,
+                          Input in, Breakdown b, BigDecimal guaranteeDiscount, Instant createdAt) {
+        this.guaranteeDiscount = guaranteeDiscount;
         this.orderId = orderId;
         this.driverId = driverId;
         this.parkId = parkId;
@@ -95,6 +110,23 @@ public class RideSettlement {
         this.fuelCost = b.fuelCost();
         this.driverNet = b.driverNet();
         this.createdAt = createdAt;
+    }
+
+    public BigDecimal getGuaranteeDiscount() {
+        return guaranteeDiscount;
+    }
+
+    public BigDecimal getTip() {
+        return tip;
+    }
+
+    public Instant getTippedAt() {
+        return tippedAt;
+    }
+
+    public void addTip(BigDecimal amount, Instant now) {
+        this.tip = amount;
+        this.tippedAt = now;
     }
 
     public UUID getOrderId() {

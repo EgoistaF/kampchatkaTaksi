@@ -83,15 +83,21 @@ public class QuoteService {
     public QuoteResponse createQuote(CreateQuoteRequest request, String clientAddress) {
         Instant now = Instant.now(clock);
         GeoPoint from = request.from().toGeoPoint();
-        GeoPoint to = request.to().toGeoPoint();
-
-        City city = resolveCity(from, to);
+        City city = resolveCity(from, from);
         Tariff tariff = tariffs.findByCityCodeAndCodeAndActiveTrue(city.getCode(), request.tariff())
                 .orElseThrow(() -> new DomainException(HttpStatus.UNPROCESSABLE_ENTITY, "UNKNOWN_TARIFF",
                         "Тариф " + request.tariff() + " не найден или неактивен в городе " + city.getName()));
+        // услуга в одной точке (помощь на дороге): Б = А, поездки нет — цена = подача + опции
+        if (request.to() == null && !tariff.isPointService()) {
+            throw new DomainException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Укажите точку Б");
+        }
+        GeoPoint to = tariff.isPointService() ? from : request.to().toGeoPoint();
+        resolveCity(from, to);
         List<TariffOption> selectedOptions = resolveOptions(city.getCode(), request.options());
 
-        RouteEstimator.Estimate route = routeEstimator.estimateRide(from, to);
+        RouteEstimator.Estimate route = tariff.isPointService()
+                ? new RouteEstimator.Estimate(BigDecimal.ZERO.setScale(2), BigDecimal.ZERO.setScale(1))
+                : routeEstimator.estimateRide(from, to);
         SurgeResult surge = registerPinAndCalculateSurge(from, clientKeys.keyOf(clientAddress), now);
         RouteEstimator.Estimate pickup = estimatePickup(city.getCode(), tariff.getCode(), from).orElse(null);
         boolean longPickup = pickup != null && isLongPickup(pickup);
@@ -150,6 +156,26 @@ public class QuoteService {
                     "Неизвестные или неактивные опции: " + codes);
         }
         return found.stream().sorted((a, b) -> a.getCode().compareTo(b.getCode())).toList();
+    }
+
+    /**
+     * Текущий спрос в точке — только чтение, без пина: для «ценового будильника». Опрос будильником
+     * не должен сам поднимать k, иначе ожидание дешёвой цены делало бы её дороже.
+     */
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public SurgeResult currentSurge(GeoPoint at) {
+        resolveCity(at, at);   // точка вне зоны обслуживания — та же ошибка, что и у цены
+        TaksiProperties.Surge s = props.surge();
+        GridCell cell = GridCell.of(at, s.cellSizeDeg());
+        int rad = s.neighborRadius();
+        long pinCount = pins.countInCells(
+                cell.latIdx() - rad, cell.latIdx() + rad,
+                cell.lonIdx() - rad, cell.lonIdx() + rad,
+                Instant.now(clock).minus(s.pinWindow()));
+        long freeCars = drivers.countFreeInBox(
+                cell.minLat(rad, s.cellSizeDeg()), cell.maxLat(rad, s.cellSizeDeg()),
+                cell.minLon(rad, s.cellSizeDeg()), cell.maxLon(rad, s.cellSizeDeg()));
+        return surgeCalculator.calculate(pinCount, freeCars);
     }
 
     /**
