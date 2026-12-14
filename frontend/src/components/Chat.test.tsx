@@ -25,7 +25,27 @@ describe('Chat', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Выхожу' }));
     await waitFor(() => expect(posts).toEqual([{ url: '/api/v1/orders/o1/messages', body: '{"text":"Выхожу"}' }]));
-    expect(await screen.findAllByText('Выхожу')).toHaveLength(2);   // кнопка и отправленное сообщение
+    // после первого своего сообщения быстрые ответы пропадают: остаётся только отправленное сообщение
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Буду через 5 минут' })).not.toBeInTheDocument());
+    expect(screen.getAllByText('Выхожу')).toHaveLength(1);
+  });
+
+  /** Переписка уже была (вкладку открыли заново) — быстрые ответы не показываются; входящее их не скрывает. */
+  it('hides quick replies when own messages already exist', async () => {
+    vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(json(url.endsWith('after=0')
+      ? [{ id: 1, from: 'DRIVER', text: 'Еду к вам', createdAt: '2026-12-08T07:58:00Z' }] : []))));
+    const { unmount } = render(<Chat token="t" orderId="o1" side="PASSENGER" canWrite />);
+    fireEvent.click(screen.getByRole('button', { name: /Написать водителю/ }));
+    expect(await screen.findByText('Еду к вам')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Выхожу' })).toBeInTheDocument();   // только входящее — фразы на месте
+    unmount();
+
+    vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(json(url.endsWith('after=0')
+      ? [{ id: 1, from: 'PASSENGER', text: 'Выхожу', createdAt: '2026-12-08T07:58:00Z' }] : []))));
+    render(<Chat token="t" orderId="o1" side="PASSENGER" canWrite />);
+    fireEvent.click(screen.getByRole('button', { name: /Написать водителю/ }));
+    await waitFor(() => expect(document.querySelector('.chat-msg.mine')).toHaveTextContent('Выхожу'));
+    expect(screen.queryByRole('button', { name: 'Буду через 5 минут' })).not.toBeInTheDocument();
   });
 
   it('is read-only after the ride', async () => {

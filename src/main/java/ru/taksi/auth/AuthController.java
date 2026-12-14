@@ -83,7 +83,7 @@ public class AuthController {
     @ApiResponse(responseCode = "400", description = "VALIDATION_ERROR или PASSWORD_TOO_LONG",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
     @ru.taksi.api.ApiErrors.Unauthorized
-    @ApiResponse(responseCode = "403", description = "INVALID_CURRENT_PASSWORD",
+    @ApiResponse(responseCode = "403", description = "INVALID_CURRENT_PASSWORD или DEMO_ACCOUNT_LOCKED (общая учётка демо-стенда)",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))
     @ApiResponse(responseCode = "429", description = "TOO_MANY_LOGIN_ATTEMPTS",
             content = @Content(mediaType = PROBLEM_JSON, schema = @Schema(implementation = ProblemDetail.class)))

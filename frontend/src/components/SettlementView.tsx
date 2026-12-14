@@ -3,8 +3,8 @@ import { money, num } from '../format';
 import { IconHeart } from './icons';
 
 /** Палитра долей (макет v2): водителю — зелёный, сервис — индиго, топливо — янтарь, остальное — серые. */
-export const DRIVER_COLOR = '#15803d';
-const ITEM_COLORS: [RegExp, string][] = [[/сервис/i, '#23215b'], [/топлив/i, '#f2b84b'], [/парк/i, '#8c8ca8']];
+export const DRIVER_COLOR = 'var(--green)';   // цвета — токены темы (styles.css)
+const ITEM_COLORS: [RegExp, string][] = [[/сервис/i, 'var(--chart-service)'], [/топлив/i, '#f2b84b'], [/парк/i, '#8c8ca8']];
 /** Цвет статьи по названию, а не по порядку: топливо всегда янтарное, сервис — индиго. */
 /** Короткая подпись статьи для легенды в две колонки (полное название — в подсказке). */
 export function shortName(name: string): string {
@@ -16,7 +16,7 @@ export function shortName(name: string): string {
   return name;
 }
 
-export const itemColor = (name: string) => ITEM_COLORS.find(([re]) => re.test(name))?.[1] ?? '#c9c9d8';
+export const itemColor = (name: string) => ITEM_COLORS.find(([re]) => re.test(name))?.[1] ?? 'var(--decor)';
 
 /** «Куда идут деньги» (макет v2, стр. 7): полоса долей и таблица — вам, сервис, топливо, парк, налоги. */
 export function SettlementView({ s }: { s: Settlement }) {

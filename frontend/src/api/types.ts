@@ -195,6 +195,16 @@ export interface DriverProfile {
   status: DriverStatus;
   lat: number | null;
   lon: number | null;
+  /** машина водителя; null — не указана. Нет у старых версий backend. */
+  car?: Car | null;
+}
+
+/** GET /passenger/me — профиль владельца токена. */
+export interface PassengerProfile {
+  id: number;
+  name: string;
+  phone: string;
+  createdAt: string;
 }
 
 export interface SettlementItem {

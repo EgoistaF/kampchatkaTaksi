@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, errorText, type DriverAction } from '../api/client';
+import { ApiError, api, errorText, type DriverAction } from '../api/client';
 import type { City, DriverProfile, Earnings, Order, Point, Settlement } from '../api/types';
-import { IconAlert, IconInfo, IconSignal } from '../components/icons';
+import { IconAlert, IconInfo, IconPhone, IconSignal } from '../components/icons';
+import { useContact } from '../components/useContact';
 import { Chat } from '../components/Chat';
 import { WaitingTimer } from '../components/WaitingTimer';
 import { ParcelCard } from '../components/ParcelCard';
@@ -14,6 +15,7 @@ import { useIsPhone } from '../components/useIsPhone';
 import { SettlementView } from '../components/SettlementView';
 import { StepBars } from '../components/StepBars';
 import { usePolling } from '../components/usePolling';
+import { DriverProfile as ProfileView } from './DriverProfile';
 import { HELP_LABEL, COURIER_STATUS_TEXT, DRIVER_STATUS_RU, DRIVER_STATUS_TEXT, distanceKm, money, num, secondsLeft, tariffLabel } from '../format';
 
 type Step = { action: DriverAction; label: string };
@@ -62,6 +64,7 @@ export function DriverPage({ token, account }: { token: string; account?: Accoun
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const loadEarnings = useCallback(async () => setEarnings(await api.earnings(token)), [token]);
 
@@ -77,6 +80,7 @@ export function DriverPage({ token, account }: { token: string; account?: Accoun
       setMe(profile);
       setOrder(current ?? null);
     } catch (e) {
+      if (e instanceof ApiError && e.status === 401) return;   // выход (или устаревший токен после смены пароля) решает App
       setError(errorText(e));
     }
   }, 2000);
@@ -165,13 +169,19 @@ export function DriverPage({ token, account }: { token: string; account?: Accoun
 
   const plan = order ? ACTIONS[order.status] : undefined;
 
+  // пришёл заказ — профиль закрывается сам: на ответ по предложению 60 с
+  useEffect(() => { if (order) setProfileOpen(false); }, [order]);
+  const showProfile = profileOpen && !order;
+  /** Пункт «Профиль» в меню — только без заказа. */
+  const menuAccount = account && { ...account, onProfile: order ? undefined : () => setProfileOpen(true) };
+
   return (
     <div className="map-screen driver-screen">
       <MapView city={city} markers={markers} route={order ? [order.from, order.to] : null} focus={geoFocus} />
 
       {isPhone && (
         <div className="map-top">
-          {account ? <AccountMenu account={account} /> : <span />}
+          {menuAccount ? <AccountMenu account={menuAccount} /> : <span />}
           {order && (
             <span className="row" style={{ gap: 6 }}>
               <span className="map-pill map-pill-brand"><span className="dot" /> На заказе</span>
@@ -186,10 +196,17 @@ export function DriverPage({ token, account }: { token: string; account?: Accoun
           <div className="panel-head">
             <Brand stacked />
             <span className="spacer" />
-            {account && <AccountMenu account={account} className="icon-btn" />}
+            {menuAccount && <AccountMenu account={menuAccount} className="icon-btn" />}
           </div>
         )}
-        <div className="panel-scroll">
+        {showProfile && (
+          <div className="panel-scroll">
+            <ProfileView token={token} me={me} cityName={city?.name ?? null} login={account?.login ?? ''} isDemo={isDemo}
+              onBack={() => setProfileOpen(false)} onToken={account?.onToken} />
+          </div>
+        )}
+        {/* основной экран не размонтируется: состояние (PIN, чек) сохраняется, пока открыт профиль */}
+        <div className="panel-scroll" hidden={showProfile}>
           {error && <div className="alert alert-error" role="alert"><IconAlert /> {error}</div>}
 
           {!order && <div className="row" style={{ gap: 12 }}>
@@ -251,6 +268,7 @@ export function DriverPage({ token, account }: { token: string; account?: Accoun
               {(order.waiting?.fee ?? 0) > 0 && (
                 <p className="xs muted">В цене: платное ожидание +{money(order.waiting!.fee, order.currency)}</p>
               )}
+              <CallCustomer token={token} order={order} />
               <Chat token={token} orderId={order.id} side="DRIVER" canWrite delivery={!!order.delivery} />
             </section>
           )}
@@ -259,7 +277,7 @@ export function DriverPage({ token, account }: { token: string; account?: Accoun
             <div className="empty">
               <span className="icon"><IconSignal size={30} /></span>
               <b style={{ color: 'var(--ink)' }}>Ждём заказ</b>
-              <span className="small">Диспетчер распределяет заказы каждые 5 секунд. Закажите поездку в другой вкладке как пассажир.</span>
+              <span className="small">Заказы распределяются автоматически каждые 5 секунд. Закажите поездку в другой вкладке как пассажир.</span>
             </div>
           )}
           {!order && !online && me && (
@@ -344,11 +362,11 @@ function Offer({ order, here, now }: { order: Order; here: Point | null; now: nu
       </div>
       <div className="price-big tabular">{money(order.price, order.currency)}</div>
       <div className="facts-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
-        <div className="fact" style={{ background: '#fff' }}>
+        <div className="fact" style={{ background: 'var(--surface)' }}>
           <div className="v tabular">{here ? `${num(distanceKm(here, order.from), 1)} км` : '—'}</div>
           <div className="k">до пассажира</div>
         </div>
-        <div className="fact" style={{ background: '#fff' }}>
+        <div className="fact" style={{ background: 'var(--surface)' }}>
           <div className="v tabular">{num(distanceKm(order.from, order.to), 1)} км</div>
           <div className="k">поездка по прямой</div>
         </div>
@@ -361,5 +379,17 @@ function Offer({ order, here, now }: { order: Order; here: Point | null; now: nu
         <div className="guarantee">Поездка на время: подача к <b className="tabular">{new Date(order.scheduledAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</b> — раньше приезжать не нужно, ожидание до этого времени не оплачивается</div>
       )}
     </section>
+  );
+}
+
+/** Звонок заказчику. Если едет другой человек, его номер — в карточке «Поедет» выше; здесь — тот, кто заказал. */
+function CallCustomer({ token, order }: { token: string; order: Order }) {
+  const contact = useContact(token, 'DRIVER', order.id, order.status);
+  if (!contact?.phone) return null;
+  const who = order.delivery ? 'отправителю' : order.rider ? 'заказчику' : 'пассажиру';
+  return (
+    <a className="btn btn-call" href={`tel:${contact.phone}`} aria-label={`Позвонить ${who}: ${contact.name}, ${contact.phone}`}>
+      <IconPhone size={18} /> Позвонить {who} <span className="tabular">{contact.phone}</span>
+    </a>
   );
 }

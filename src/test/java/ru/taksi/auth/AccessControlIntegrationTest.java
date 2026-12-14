@@ -91,7 +91,9 @@ class AccessControlIntegrationTest {
                         .content("{\"quoteId\":\"" + ORDER_ID + "\"}"),
                 get("/api/v1/orders"),
                 get("/api/v1/orders/" + ORDER_ID),
-                post("/api/v1/orders/" + ORDER_ID + "/cancel"));
+                post("/api/v1/orders/" + ORDER_ID + "/cancel"),
+                get("/api/v1/passenger/me"),
+                get("/api/v1/orders/" + ORDER_ID + "/contact"));
     }
 
     private static List<MockHttpServletRequestBuilder> driverEndpoints() {
@@ -102,7 +104,8 @@ class AccessControlIntegrationTest {
                 put("/api/v1/driver/location").contentType(MediaType.APPLICATION_JSON).content("{\"lat\":42.87,\"lon\":74.6}"),
                 get("/api/v1/driver/orders/current"),
                 get("/api/v1/driver/orders/" + ORDER_ID + "/settlement"),
-                get("/api/v1/driver/earnings")));
+                get("/api/v1/driver/earnings"),
+                get("/api/v1/driver/orders/" + ORDER_ID + "/contact")));
         for (String a : List.of("accept", "decline", "arrive", "start", "complete", "cancel")) {
             list.add(post("/api/v1/driver/orders/" + ORDER_ID + "/" + a));
         }

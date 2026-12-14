@@ -60,7 +60,7 @@ export function MapView({ city, markers, route, onClick, focus }: Props) {
               [city.serviceArea.minLat, city.serviceArea.minLon],
               [city.serviceArea.maxLat, city.serviceArea.maxLon],
             ]}
-            pathOptions={{ color: '#55557a', weight: 1.5, fill: false, dashArray: '6 6', interactive: false }}
+            pathOptions={{ className: 'city-bounds', color: '#55557a', weight: 1.5, fill: false, dashArray: '6 6', interactive: false }}
           />
         )}
         {route && <RouteLine route={route} />}
@@ -84,12 +84,12 @@ function RouteLine({ route }: { route: [Point, Point] }) {
   const road = useRoadRoute(route);
   const straight = useMemo(() => route.map((p) => [p.lat, p.lon] as [number, number]), [route]);
   if (!road) {
-    return <Polyline positions={straight} pathOptions={{ color: '#23215b', weight: 3, opacity: 0.6, dashArray: '6 8', interactive: false }} />;
+    return <Polyline positions={straight} pathOptions={{ className: 'route-straight', color: '#23215b', weight: 3, opacity: 0.6, dashArray: '6 8', interactive: false }} />;
   }
   return (
     <>
-      <Polyline positions={road.path} pathOptions={{ color: '#fff', weight: 9, opacity: 0.9, interactive: false }} />
-      <Polyline positions={road.path} pathOptions={{ color: '#23215b', weight: 5, interactive: false }} />
+      <Polyline positions={road.path} pathOptions={{ className: 'route-casing', color: '#fff', weight: 9, opacity: 0.9, interactive: false }} />
+      <Polyline positions={road.path} pathOptions={{ className: 'route-line', color: '#23215b', weight: 5, interactive: false }} />
     </>
   );
 }

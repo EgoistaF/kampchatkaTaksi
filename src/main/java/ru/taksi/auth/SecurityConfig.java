@@ -92,6 +92,7 @@ public class SecurityConfig {
                         .permitAll()
                         // по ролям
                         .requestMatchers("/api/v1/orders", "/api/v1/orders/**").hasRole("PASSENGER")
+                        .requestMatchers("/api/v1/passenger/**").hasRole("PASSENGER")
                         .requestMatchers("/api/v1/driver/**").hasRole("DRIVER")
                         .requestMatchers("/api/v1/dispatch/**", "/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())

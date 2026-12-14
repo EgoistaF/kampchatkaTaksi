@@ -29,6 +29,8 @@ export function Chat({ token, orderId, side, canWrite, delivery = false, open: o
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastId = useRef(0);
+  /** Переписка загружена хотя бы раз: до этого неизвестно, писал ли уже этот участник. */
+  const [loaded, setLoaded] = useState(false);
   const listRef = useRef<HTMLOListElement>(null);
 
   const append = (fresh: ChatMessage[]) => {
@@ -47,10 +49,14 @@ export function Chat({ token, orderId, side, canWrite, delivery = false, open: o
       append(await api.messages(token, side, orderId, lastId.current));
     } catch {
       // сеть моргнула — следующий опрос догонит
+    } finally {
+      setLoaded(true);
     }
   }, 3000);
 
   const incoming = messages.filter((m) => m.from !== side);
+  /** Быстрые ответы — только для начала разговора: после первого своего сообщения не занимают место. */
+  const showQuick = loaded && !messages.some((m) => m.from === side);
   const unread = open ? 0 : incoming.length - seen;
   const toggle = () => {
     setOpen(!open);
@@ -96,11 +102,13 @@ export function Chat({ token, orderId, side, canWrite, delivery = false, open: o
           {error && <p className="xs chat-error" role="alert">{error}</p>}
           {canWrite ? (
             <>
-              <div className="chat-quick">
-                {QUICK_REPLIES[side].map((q) => (
-                  <button key={q} className="chip chip-sm" onClick={() => void send(q)} disabled={sending}>{q}</button>
-                ))}
-              </div>
+              {showQuick && (
+                <div className="chat-quick">
+                  {QUICK_REPLIES[side].map((q) => (
+                    <button key={q} className="chip chip-sm" onClick={() => void send(q)} disabled={sending}>{q}</button>
+                  ))}
+                </div>
+              )}
               <form className="chat-form" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
                 <input className="input" value={text} onChange={(e) => setText(e.target.value)} maxLength={500}
                   placeholder="Сообщение" aria-label="Текст сообщения" />

@@ -135,7 +135,7 @@ export function LoginPage({ onLogin, notice }: Props) {
 
           <button className="role-card" onClick={() => void login(DEMO_ADMIN.phone, DEMO_ADMIN.password)} disabled={busy}>
             <span className="ri a"><IconCompass size={22} /></span>
-            <span className="stack grow"><b>Я диспетчер</b><span className="muted small">Раунд подбора и учётки</span></span>
+            <span className="stack grow"><b>Я администратор</b><span className="muted small">Раунд подбора и учётки</span></span>
             <IconArrowRight className="arrow" />
           </button>
         </div>

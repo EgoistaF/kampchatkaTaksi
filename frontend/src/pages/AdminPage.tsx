@@ -48,7 +48,7 @@ export function AdminPage({ token }: { token: string }) {
   return (
     <main className="page">
       <div className="page-head stack gap-4">
-        <span className="eyebrow">Диспетчерская</span>
+        <span className="eyebrow">Администратор</span>
         <h1>Подбор водителей и учётки</h1>
       </div>
 
@@ -160,14 +160,14 @@ export function AdminPage({ token }: { token: string }) {
             <summary>Демо-учётки</summary>
             <table className="table" style={{ marginTop: 10 }}>
               <tbody>
-                <tr><td>Диспетчер</td><td className="mono">{DEMO_ADMIN.phone}</td></tr>
+                <tr><td>Администратор</td><td className="mono">{DEMO_ADMIN.phone}</td></tr>
                 {DEMO_DRIVERS.map((d) => (
                   <tr key={d.phone}><td>{d.name}</td><td className="mono">{d.phone}</td></tr>
                 ))}
               </tbody>
             </table>
             <p className="xs muted" style={{ marginTop: 8 }}>
-              Пароль водителей: <span className="mono">{DEMO_DRIVER_PASSWORD}</span>, диспетчера: <span className="mono">{DEMO_ADMIN.password}</span>.
+              Пароль водителей: <span className="mono">{DEMO_DRIVER_PASSWORD}</span>, администратора: <span className="mono">{DEMO_ADMIN.password}</span>.
             </p>
           </details>
         </div>

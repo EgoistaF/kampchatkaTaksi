@@ -7,6 +7,7 @@ import type {
   DispatchReport,
   DriverAccount,
   DriverProfile,
+  PassengerProfile,
   Earnings,
   MeResponse,
   Order,
@@ -33,9 +34,10 @@ export class ApiError extends Error {
 }
 
 /** Вызывается при 401 на запросе с токеном: токен просрочен, отозван или учётка удалена. */
-let onUnauthorized: () => void = () => {};
+/** Получает токен, с которым пришёл 401: после смены пароля запрос со старым токеном не должен разлогинивать. */
+let onUnauthorized: (token: string) => void = () => {};
 
-export function setUnauthorizedHandler(handler: () => void) {
+export function setUnauthorizedHandler(handler: (token: string) => void) {
   onUnauthorized = handler;
 }
 
@@ -79,7 +81,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
   if (!res.ok) {
     const problem = (data ?? {}) as { code?: string; detail?: string; title?: string; fields?: Record<string, string> };
     if (res.status === 401 && opts.token) {
-      onUnauthorized();
+      onUnauthorized(opts.token);
     }
     throw new ApiError(
       res.status,
@@ -116,6 +118,9 @@ export const api = {
   register: (fullName: string, phone: string, password: string) =>
     request<RegisterResponse>('/auth/register', { method: 'POST', body: { fullName, phone, password } }),
   me: (token: string) => request<MeResponse>('/auth/me', { token }),
+  /** Все прежние токены учётки перестают действовать; в ответе — новый. */
+  changePassword: (token: string, currentPassword: string, newPassword: string) =>
+    request<TokenResponse>('/auth/password', { method: 'POST', token, body: { currentPassword, newPassword } }),
   logoutAll: (token: string) => request<void>('/auth/logout-all', { method: 'POST', token }),
 
   cities: () => request<City[]>('/cities'),
@@ -139,6 +144,7 @@ export const api = {
   cancelOrder: (token: string, id: string) => request<Order>(`/orders/${id}/cancel`, { method: 'POST', token }),
 
   driverMe: (token: string) => request<DriverProfile>('/driver/me', { token }),
+  passengerMe: (token: string) => request<PassengerProfile>('/passenger/me', { token }),
   goOnline: (token: string, p: Point) => request<DriverProfile>('/driver/online', { method: 'POST', token, body: p }),
   goOffline: (token: string) => request<DriverProfile>('/driver/offline', { method: 'POST', token }),
   updateLocation: (token: string, p: Point) =>
@@ -161,13 +167,19 @@ export const api = {
     request<Settlement>(`/settlements/preview?city=${encodeURIComponent(city)}&tariff=${encodeURIComponent(tariff)}`
       + `&price=${price}&km=${km.toFixed(2)}`),
   settlement: (token: string, id: string) => request<Settlement>(`/driver/orders/${id}/settlement`, { token }),
-  earnings: (token: string) => request<Earnings>('/driver/earnings', { token }),
+  /** from — начало периода (ISO); без него backend берёт 7 дней, максимум — 31 день. */
+  earnings: (token: string, from?: string) =>
+    request<Earnings>(`/driver/earnings${from ? `?from=${encodeURIComponent(from)}` : ''}`, { token }),
 
   /** Чат заказа: пассажир — /orders/{id}/messages, водитель — /driver/orders/{id}/messages. */
   messages: (token: string, side: ChatSide, orderId: string, after = 0) =>
     request<ChatMessage[]>(`${chatPath(side, orderId)}?after=${after}`, { token }),
   sendMessage: (token: string, side: ChatSide, orderId: string, text: string) =>
     request<ChatMessage>(chatPath(side, orderId), { method: 'POST', token, body: { text } }),
+
+  /** Телефон второй стороны: только пока водитель едет, ждёт или везёт (иначе 409 CONTACT_UNAVAILABLE). */
+  contact: (token: string, side: ChatSide, orderId: string) =>
+    request<Contact>(side === 'PASSENGER' ? `/orders/${orderId}/contact` : `/driver/orders/${orderId}/contact`, { token }),
 
   runDispatch: (token: string) => request<DispatchReport>('/dispatch/run', { method: 'POST', token }),
   createDriverAccount: (token: string, driverId: number, phone: string, password: string) =>
@@ -177,6 +189,12 @@ export const api = {
 export type DriverAction = 'accept' | 'decline' | 'arrive' | 'start' | 'complete' | 'cancel';
 
 export type ChatSide = 'PASSENGER' | 'DRIVER';
+
+export interface Contact {
+  name: string;
+  /** null — у водителя нет учётки, звонить некуда. */
+  phone: string | null;
+}
 
 export interface ChatMessage {
   id: number;

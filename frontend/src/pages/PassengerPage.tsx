@@ -3,7 +3,8 @@ import { api, errorText } from '../api/client';
 import { useRoadRoute } from '../api/roads';
 import { searchAddress, MAX_QUERY_LENGTH, type Place } from '../api/geocode';
 import type { City, ClientCar, Delivery, Order, Point, Quote, Rider, Tariff, TariffCatalog } from '../api/types';
-import { IconAlert, IconBox, IconCar, IconKey, IconUser, IconLocate, IconCheck, IconChevronDown, IconExternal, IconPin, IconSearch, IconX, IconClock, IconChat, IconHistory, IconCalendar, IconSliders, IconSwap, IconReceipt, IconShare, IconHeart, IconShield, IconBell } from '../components/icons';
+import { IconAlert, IconBox, IconCar, IconKey, IconUser, IconLocate, IconCheck, IconChevronDown, IconExternal, IconPin, IconSearch, IconX, IconClock, IconChat, IconHistory, IconCalendar, IconSliders, IconSwap, IconReceipt, IconShare, IconHeart, IconShield, IconBell, IconPhone } from '../components/icons';
+import { useContact } from '../components/useContact';
 import { MapView, type MapMarker } from '../components/MapView';
 import { usePolling } from '../components/usePolling';
 import { demoDriverPhone, driverScreenUrl } from '../demo';
@@ -15,6 +16,7 @@ import { PriceAlarm } from '../components/PriceAlarm';
 import { WaitingTimer } from '../components/WaitingTimer';
 import { askNotificationPermission, notifyPassenger } from '../notify';
 import { AccountMenu, type Account } from '../components/AccountMenu';
+import { PassengerProfile } from './PassengerProfile';
 import { Brand } from '../components/Brand';
 import { Plate } from '../components/Plate';
 import { StepBars } from '../components/StepBars';
@@ -31,6 +33,7 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
   /** Раскрытый чип под адресами: когда, кто едет, пожелания (макет v2 — компактный лист). */
   const [extra, setExtra] = useState<'when' | 'who' | 'options' | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
   /** «На карте»: лист сворачивается, чтобы точку можно было поставить пальцем. */
   const [collapsed, setCollapsed] = useState(false);
   const [cities, setCities] = useState<City[]>([]);
@@ -61,6 +64,12 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
   const [quote, setQuote] = useState<Quote | null>(null);
   /** Ключ идемпотентности привязан к предложению цены: двойной клик и повтор после сбоя сети не создадут второй заказ. */
   const [orderKey, setOrderKey] = useState<string | null>(null);
+  /** Для какого маршрута/тарифа/пожеланий посчитана текущая цена (см. quoteKey). */
+  const [quotedKey, setQuotedKey] = useState<string | null>(null);
+  const [quoting, setQuoting] = useState(false);
+  /** Телефон: открыт ли лист с подробностями цены. Цена есть и без него — на карточке тарифа и кнопке. */
+  const [priceOpen, setPriceOpen] = useState(false);
+  const quoteSeq = useRef(0);
   const [order, setOrder] = useState<Order | null>(null);
   const [history, setHistory] = useState<Order[]>([]);
   const [busy, setBusy] = useState(false);
@@ -130,6 +139,8 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
   function clearQuote() {
     setQuote(null);
     setOrderKey(null);
+    setQuotedKey(null);
+    setPriceOpen(false);
   }
 
   function resetRoute() {
@@ -230,18 +241,10 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
   const parcelOk = parcel.item.trim() !== '' && parcel.recipientName.trim() !== '' && PHONE.test(parcel.recipientPhone.trim());
   const switchMode = (m: 'taxi' | 'delivery' | 'auto') => { setMode(m); clearQuote(); };
 
-  const getQuote = () =>
-    guard(async () => {
-      if (!from || (!to && !pointMode)) return;
-      const q = isAuto ? await api.quote(from, pointMode ? null : to, autoTariff, [])
-        : isDelivery ? await api.quote(from, to, DELIVERY_TARIFF, []) : await api.quote(from, to, tariff, options);
-      setQuote(q);
-      setOrderKey(crypto.randomUUID());
-    });
 
   const placeOrder = () =>
     guard(async () => {
-      if (!quote || !orderKey) return;
+      if (!quote || !orderKey || !detailsOk) return;
       askNotificationPermission();   // по клику «Заказать» — браузеры разрешают спрашивать только после жеста
       const car: ClientCar | undefined = isAuto ? {
         model: clientCar.model.trim(), plate: clientCar.plate.trim(),
@@ -285,13 +288,65 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
     order && orderActive ? [order.from, order.to] : from && to ? [from, to] : null;
 
   const quoteSeconds = quote ? secondsLeft(quote.expiresAt, now) : 0;
-  const view: 'ride' | 'done' | 'history' | 'price' | 'order' =
-    order && orderActive ? 'ride' : order ? 'done' : showHistory ? 'history' : quote && isPhone ? 'price' : 'order';
+  const view: 'ride' | 'done' | 'history' | 'profile' | 'price' | 'order' =
+    order && orderActive ? 'ride' : order ? 'done' : showHistory ? 'history' : showProfile ? 'profile' : quote && isPhone && priceOpen ? 'price' : 'order';
+  /** «Профиль» в меню — только вне поездки: активная поездка и чек важнее. */
+  const menuAccount = account && {
+    ...account,
+    onProfile: view === 'ride' || view === 'done' ? undefined : () => { setShowHistory(false); clearQuote(); setShowProfile(true); },
+  };
   const hint = view !== 'order' ? null : !from || picking === 'A' ? 'Нажмите на карту — откуда поедем (точка А)' : !to && !pointMode ? 'Теперь — куда едем (точка Б)' : null;
   const taxiMode = !isDelivery && !isAuto;
   const curTariff = catalog?.tariffs.find((t) => t.code === (isAuto ? autoTariff : isDelivery ? DELIVERY_TARIFF : tariff)) ?? null;
   const road = useRoadRoute(!isPhone && from && to ? [from, to] : null);
-  const canQuote = !(!from || (!to && !pointMode) || (isAuto ? !carOk : isDelivery ? !parcelOk : !tariff || !riderOk || !whenOk(when)) || busy);
+  /** Данные, без которых нельзя заказать, но которые не влияют на цену. */
+  const detailsOk = isAuto ? carOk : isDelivery ? parcelOk : riderOk && whenOk(when);
+  const detailsHint = isAuto ? 'Укажите модель и госномер машины' : isDelivery ? 'Заполните посылку и получателя'
+    : !riderOk ? 'Укажите имя и телефон того, кто поедет' : 'Проверьте время подачи';
+
+  // ---- цена сразу: запрашивается сама, как только известны А и Б, и пересчитывается при смене тарифа и пожеланий
+  const routeReady = !!from && (!!to || pointMode);
+  const quoteTariff = isAuto ? autoTariff : isDelivery ? DELIVERY_TARIFF : tariff;
+  const quoteTo = pointMode ? null : to;
+  const quoteOptions = useMemo(() => (taxiMode ? [...options].sort() : []), [taxiMode, options]);
+  /** Всё, от чего зависит цена. Пока открыты история или профиль или идёт заказ — цену не запрашиваем. */
+  const quoteKey = routeReady && catalog && !order && !showHistory && !showProfile
+    ? JSON.stringify([cityCode, from, quoteTo, quoteTariff, quoteOptions]) : null;
+
+  async function requestQuote() {
+    if (!from || !quoteKey) return;
+    const my = ++quoteSeq.current;
+    const key = quoteKey;
+    setQuoting(true);
+    setError(null);
+    try {
+      const q = await api.quote(from, quoteTo, quoteTariff, quoteOptions);
+      if (my !== quoteSeq.current) return;   // пока ждали ответ, сменили тариф или точку — ответ устарел
+      setQuote(q);
+      setQuotedKey(key);
+      setOrderKey(crypto.randomUUID());
+    } catch (e) {
+      if (my === quoteSeq.current) setError(errorText(e));
+    } finally {
+      if (my === quoteSeq.current) setQuoting(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!quoteKey || quoteKey === quotedKey) return;
+    setQuote(null);   // старая цена — для другого тарифа или маршрута, заказать по ней нельзя
+    setOrderKey(null);
+    setPriceOpen(false);
+    setQuoting(true);
+    // пауза: быстрое переключение тарифов даёт один запрос, а не запрос на каждое нажатие (лимит — 60 в минуту)
+    const t = setTimeout(() => void requestQuote(), QUOTE_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(t);
+      quoteSeq.current++;   // ответ уже отправленного запроса не применится
+      setQuoting(false);
+    };
+    // requestQuote читает те же значения, что входят в quoteKey
+  }, [quoteKey, quotedKey]);
 
   const citySelect = (
     <label className={isPhone ? 'city-pill fab-pill' : 'city-pill'}>
@@ -302,13 +357,13 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
     </label>
   );
   const historyButton = (
-    <button className={isPhone ? 'fab' : 'icon-btn'} aria-label="История заказов" onClick={() => { setShowHistory(true); clearQuote(); }}>
+    <button className={isPhone ? 'fab' : 'icon-btn'} aria-label="История заказов" onClick={() => { setShowProfile(false); setShowHistory(true); clearQuote(); }}>
       <IconHistory size={20} />
     </button>
   );
 
   const orderButton = quote && (
-    <button className="btn btn-primary btn-xl btn-block" onClick={placeOrder} disabled={busy || quoteSeconds === 0}
+    <button className="btn btn-primary btn-xl btn-block" onClick={placeOrder} disabled={busy || quoteSeconds === 0 || !detailsOk}
       aria-label={quoteSeconds === 0 ? 'Цена устарела — запросите снова' : 'Заказать'}>
       {busy ? <><span className="spinner" /> Заказываем…</> : quoteSeconds === 0 ? 'Цена устарела — запросите снова' : <>Заказать · {money(quote.total, quote.currency)}</>}
     </button>
@@ -320,7 +375,7 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
 
       {isPhone && (view === 'order' || view === 'price') && (
         <div className="map-top">
-          {account ? <AccountMenu account={account} /> : <span />}
+          {menuAccount ? <AccountMenu account={menuAccount} /> : <span />}
           {citySelect}
           {historyButton}
         </div>
@@ -342,7 +397,7 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
         </button>
       )}
       {order && orderActive && order.status === 'DRIVER_ARRIVED' && <ArrivedBanner order={order} />}
-      {view === 'price' && <div className="sheet-dim" onClick={clearQuote} aria-hidden="true" />}
+      {view === 'price' && <div className="sheet-dim" onClick={() => setPriceOpen(false)} aria-hidden="true" />}
 
       <aside className={`panel panel-${view}`} aria-label="Заказ такси">
         {!isPhone && (
@@ -351,7 +406,7 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
             <span className="spacer" />
             {view !== 'ride' && citySelect}
             {historyButton}
-            {account && <AccountMenu account={account} className="icon-btn" />}
+            {menuAccount && <AccountMenu account={menuAccount} className="icon-btn" />}
           </div>
         )}
 
@@ -361,22 +416,25 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
           <FinishedRide token={token} order={order} history={history} onNew={newOrder} onHistory={() => { newOrder(); setShowHistory(true); }} />
         ) : view === 'history' ? (
           <HistoryView items={history} onBack={() => setShowHistory(false)} />
+        ) : view === 'profile' ? (
+          <PassengerProfile token={token} onBack={() => setShowProfile(false)} onToken={account?.onToken} />
         ) : view === 'price' && quote ? (
           <>
             <div className="panel-scroll">
               <div className="price-head">
-                <button className="icon-btn icon-btn-soft" aria-label="Назад к маршруту" onClick={clearQuote}><IconX size={18} /></button>
+                <button className="icon-btn icon-btn-soft" aria-label="Назад к маршруту" onClick={() => setPriceOpen(false)}><IconX size={18} /></button>
                 <div className="stack grow">
                   <b>{tariffLabel(quote.tariff)} · {num(quote.distanceKm, 1)} км · ~{num(quote.durationMin, 0)} мин</b>
                   <span className="small muted">{names.from ?? 'Точка А'}{to ? ` → ${names.to ?? 'Точка Б'}` : ''}</span>
                 </div>
               </div>
               {error && <div className="alert alert-error" role="alert"><IconAlert /> {error}</div>}
-              <PriceBody quote={quote} seconds={quoteSeconds} tariff={curTariff} onRefresh={getQuote} />
+              <PriceBody quote={quote} seconds={quoteSeconds} tariff={curTariff} onRefresh={() => void requestQuote()} />
             </div>
             <div className="panel-footer">
               {orderButton}
-              {quoteSeconds === 0 && <button className="btn btn-ghost btn-block" style={{ marginTop: 8 }} onClick={getQuote} disabled={busy}>Обновить цену</button>}
+              {!detailsOk && <p className="xs muted center" style={{ marginTop: 6 }}>{detailsHint}</p>}
+              {quoteSeconds === 0 && <button className="btn btn-ghost btn-block" style={{ marginTop: 8 }} onClick={() => void requestQuote()} disabled={quoting}>Обновить цену</button>}
             </div>
           </>
         ) : collapsed ? (
@@ -442,7 +500,6 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
                   {catalog.options.map((o) => (
                     <button key={o.code} className="chip" aria-pressed={options.includes(o.code)}
                       onClick={() => {
-                        clearQuote();
                         setOptions((cur) => (cur.includes(o.code) ? cur.filter((x) => x !== o.code) : [...cur, o.code]));
                       }}>
                       {o.name} · +{money(o.price, o.currency)}
@@ -452,43 +509,50 @@ export function PassengerPage({ token, account }: { token: string; account?: Acc
               )}
 
               {isAuto ? (
-                <CarServiceForm service={service} onService={(sv) => { setService(sv); clearQuote(); }}
-                  car={clientCar} onCar={(c) => { setClientCar(c); clearQuote(); }} catalog={catalog} />
+                <CarServiceForm service={service} onService={setService}
+                  car={clientCar} onCar={setClientCar} catalog={catalog} />
               ) : isDelivery ? (
-                <ParcelForm value={parcel} onChange={(pp) => { setParcel(pp); clearQuote(); }} catalog={catalog} />
+                <ParcelForm value={parcel} onChange={setParcel} catalog={catalog} />
               ) : (
                 <div className="tariffs tariffs-v2" role="group" aria-label="Тариф">
                   {[...(catalog?.tariffs ?? [])].filter((t) => t.code !== DELIVERY_TARIFF && !CAR_TARIFFS.has(t.code)).sort((x, y) => x.supplyPrice - y.supplyPrice).map((t) => (
                     <button key={t.code} className="tariff" aria-pressed={t.code === tariff}
-                      onClick={() => { setTariff(t.code); clearQuote(); }}>
+                      onClick={() => setTariff(t.code)}>
                       <IconCar className="tariff-icon" size={20} />
                       <span className="tariff-text">
                         <b>{t.name}</b>
                         <span className="tariff-sub">{quote && quote.tariff === t.code && quote.pickup ? `подача ${num(quote.pickup.etaMin, 0)} мин` : `${money(t.pricePerKm, t.currency)}/км`}</span>
                       </span>
                       <span className="tariff-price tabular">
-                        {quote && quote.tariff === t.code ? money(quote.total, quote.currency) : `от ${money(t.supplyPrice, t.currency)}`}
+                        {quote && quote.tariff === t.code ? money(quote.total, quote.currency)
+                          : quoting && t.code === tariff ? <span className="spinner" style={{ width: 14, height: 14 }} aria-label="Считаем цену" />
+                          : `от ${money(t.supplyPrice, t.currency)}`}
                       </span>
                     </button>
                   ))}
                 </div>
               )}
 
-              {quote && !isPhone && <PriceBody quote={quote} seconds={quoteSeconds} tariff={curTariff} onRefresh={getQuote} compact />}
+              {quote && !isPhone && <PriceBody quote={quote} seconds={quoteSeconds} tariff={curTariff} onRefresh={() => void requestQuote()} compact />}
             </div>
 
             <div className="panel-footer">
               {quote ? (
                 <>
                   {orderButton}
-                  {quoteSeconds === 0 && <button className="btn btn-ghost btn-block" style={{ marginTop: 8 }} onClick={getQuote} disabled={busy}>Обновить цену</button>}
+                  {!detailsOk && <p className="xs muted center" style={{ marginTop: 6 }}>{detailsHint}</p>}
+                  {isPhone && quoteSeconds > 0 && (
+                    <button className="link-btn btn-block" onClick={() => setPriceOpen(true)}>Из чего складывается цена</button>
+                  )}
+                  {quoteSeconds === 0 && <button className="btn btn-ghost btn-block" style={{ marginTop: 8 }} onClick={() => void requestQuote()} disabled={quoting}>Обновить цену</button>}
                 </>
               ) : (
                 <>
-                  <button className="btn btn-primary btn-xl btn-block" onClick={getQuote} disabled={!canQuote}>
-                    {busy ? <span className="spinner" /> : null} Узнать цену
+                  {/* цена считается сама; кнопка нужна для повтора после ошибки (сеть, лимит запросов) */}
+                  <button className="btn btn-primary btn-xl btn-block" onClick={() => void requestQuote()} disabled={!quoteKey || quoting}>
+                    {quoting ? <><span className="spinner" /> Считаем цену…</> : 'Узнать цену'}
                   </button>
-                  {!busy && !canQuote && from && !to && !pointMode && <p className="xs muted center" style={{ marginTop: 6 }}>Укажите точку Б адресом или на карте</p>}
+                  {!quoting && from && !to && !pointMode && <p className="xs muted center" style={{ marginTop: 6 }}>Укажите точку Б адресом или на карте</p>}
                 </>
               )}
             </div>
@@ -678,6 +742,7 @@ function ActiveRide({ token, order, busy, error, onCancel, names }: {
   }
   const driverPhone = demoDriverPhone(order.driver?.name);
   const [chatOpen, setChatOpen] = useState(false);
+  const contact = useContact(token, 'PASSENGER', order.id, order.status);
   const [unread, setUnread] = useState(0);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const share = useShareTrip(token, order.id);
@@ -769,6 +834,12 @@ function ActiveRide({ token, order, busy, error, onCancel, names }: {
               {unread > 0 && !chatOpen && <span className="tile-badge" aria-label={`новых сообщений: ${unread}`}>{unread}</span>}
             </button>
           )}
+          {contact?.phone && (
+            <a className="tile" href={`tel:${contact.phone}`}
+              aria-label={`Позвонить ${order.delivery ? 'курьеру' : 'водителю'}: ${contact.name}, ${contact.phone}`}>
+              <IconPhone size={20} /> Позвонить
+            </a>
+          )}
           <button className="tile" onClick={() => void share.share()} disabled={share.busy}><IconShare size={20} /> Поделиться</button>
           <button className="tile" aria-expanded={receiptOpen} onClick={() => setReceiptOpen(!receiptOpen)}><IconReceipt size={20} /> Чек</button>
         </div>
@@ -812,6 +883,8 @@ function ActiveRide({ token, order, busy, error, onCancel, names }: {
 }
 
 const PHONE = /^\+[0-9]{7,15}$/;
+/** Пауза перед автоматическим запросом цены после изменения маршрута, тарифа или пожеланий. */
+const QUOTE_DEBOUNCE_MS = 350;
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 
@@ -847,7 +920,7 @@ function WhenPicker({ value, onChange }: { value: string | null; onChange: (v: s
               min={localInput(new Date(Date.now() + 21 * 60_000))} max={localInput(new Date(Date.now() + 7 * 86_400_000))}
               onChange={(e) => onChange(e.target.value || null)} />
           </label>
-          <span className="xs muted" style={{ color: bad ? '#991b1b' : undefined }}>
+          <span className="xs muted" style={{ color: bad ? 'var(--red-ink)' : undefined }}>
             {bad ? 'Выберите время от 20 минут до 7 дней вперёд' : 'Цена фиксируется сейчас, водителя начнём искать за 15 минут до подачи'}
           </span>
         </>
@@ -925,7 +998,7 @@ function WhoRides({ rider, withPin, onRider, onPin }: {
   return (
     <div className="stack gap-12">
       <div className="section-head"><h3>Кто поедет</h3></div>
-      <div className="seg" role="tablist" aria-label="Кто поедет">
+      <div className="seg seg-full" role="tablist" aria-label="Кто поедет">
         <button role="tab" aria-selected={!rider} onClick={() => onRider(null)}>Я</button>
         <button role="tab" aria-selected={!!rider} onClick={() => onRider(rider ?? { name: '', phone: '' })}>Другой человек</button>
       </div>
@@ -941,7 +1014,7 @@ function WhoRides({ rider, withPin, onRider, onPin }: {
             <input className="input" value={rider.phone} maxLength={16} inputMode="tel" placeholder="+996555123456" autoComplete="off"
               aria-invalid={phoneBad} onChange={(e) => onRider({ ...rider, phone: e.target.value })} />
           </label>
-          {phoneBad && <span className="xs" style={{ color: '#991b1b', marginTop: -6 }}>Формат: + и 7–15 цифр</span>}
+          {phoneBad && <span className="xs" style={{ color: 'var(--red-ink)', marginTop: -6 }}>Формат: + и 7–15 цифр</span>}
         </>
       )}
       <label className="check">
@@ -981,7 +1054,7 @@ function ParcelForm({ value, onChange, catalog }: { value: Delivery; onChange: (
         <input className="input" value={value.recipientPhone} onChange={set('recipientPhone')} maxLength={16} inputMode="tel"
           placeholder="+996555123456" aria-invalid={phoneBad} aria-describedby={phoneBad ? 'phone-err' : undefined} autoComplete="off" />
       </label>
-      {phoneBad && <span id="phone-err" className="xs" style={{ color: '#991b1b', marginTop: -6 }}>Формат: + и 7–15 цифр, например +996555123456</span>}
+      {phoneBad && <span id="phone-err" className="xs" style={{ color: 'var(--red-ink)', marginTop: -6 }}>Формат: + и 7–15 цифр, например +996555123456</span>}
       <label className="field">
         <span className="field-label">Комментарий курьеру <span className="muted">(необязательно)</span></span>
         <input className="input" value={value.comment ?? ''} onChange={set('comment')} maxLength={300} placeholder="Позвонить за 5 минут" />
@@ -1149,7 +1222,7 @@ function FinishedRide({ token, order, history, onNew, onHistory }: { token: stri
               ))}
             </div>
             <span className="small muted">100% водителю — сервис не берёт ни копейки.</span>
-            {tipError && <span className="xs" role="alert" style={{ color: '#991b1b' }}>{tipError}</span>}
+            {tipError && <span className="xs" role="alert" style={{ color: 'var(--red-ink)' }}>{tipError}</span>}
           </div>
         )}
 

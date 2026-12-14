@@ -4,6 +4,7 @@ taksi:
     jwt-secret: demo-only-jwt-secret-do-not-use-in-prod-0123
     admin-phone: "+70000000000"         # демо-админ (scripts/demo.sh); в бою — TAKSI_ADMIN_PHONE/PASSWORD
     admin-password: demo-admin-pass
+    demo-accounts-locked: true          # демо-водителям и демо-админу пароль не меняется (SharedDemoAccounts)
 
 spring:
   flyway:

@@ -41,6 +41,7 @@ describe('request', () => {
     mockFetch(401, { code: 'UNAUTHENTICATED' });
     await request('/orders', { token: 't' }).catch(() => {});
     expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledWith('t');   // App сравнивает его с текущим токеном сессии
 
     mockFetch(401, { code: 'INVALID_CREDENTIALS', detail: 'Неверный телефон или пароль' });
     await request('/auth/login', { method: 'POST', body: {} }).catch(() => {});

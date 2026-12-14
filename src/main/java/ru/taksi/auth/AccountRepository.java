@@ -15,6 +15,8 @@ public interface AccountRepository extends JpaRepository<Account, Long> {
 
     boolean existsByDriverId(Long driverId);
 
+    Optional<Account> findByDriverId(Long driverId);
+
     /** SELECT … FOR UPDATE: смена пароля и отзыв токенов не затирают друг друга. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT a FROM Account a WHERE a.id = :id")

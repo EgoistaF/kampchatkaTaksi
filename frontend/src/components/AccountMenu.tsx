@@ -1,11 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconLogout } from './icons';
+import type { TokenResponse } from '../api/types';
+import { THEME_RU, type ThemePref } from '../theme';
+import { IconLogout, IconUser } from './icons';
 
 export interface Account {
   login: string;
   role: string;
   onLogout: () => void;
   onLogoutAll: () => void;
+  /** тема; без них переключатель не показывается */
+  theme?: ThemePref;
+  onTheme?: (t: ThemePref) => void;
+  /** новый токен после смены пароля */
+  onToken?: (t: TokenResponse) => void;
+  /** открыть профиль; без него пункт не показывается */
+  onProfile?: () => void;
 }
 
 /** Круглая кнопка «Меню» (макет v2): кто вошёл, «Выйти», «Выйти на всех устройствах». */
@@ -30,9 +39,25 @@ export function AccountMenu({ account, className = 'fab' }: { account: Account; 
       {open && (
         <div className="menu-pop" role="menu">
           <div className="menu-who"><b>{account.login}</b><span>{account.role}</span></div>
+          {account.onProfile && (
+            <button role="menuitem" className="menu-item" onClick={() => { setOpen(false); account.onProfile!(); }}>
+              <IconUser size={16} /> Профиль
+            </button>
+          )}
           <button role="menuitem" className="menu-item" onClick={account.onLogout}><IconLogout size={16} /> Выйти</button>
           <button role="menuitem" className="menu-item" onClick={account.onLogoutAll}
             title="Отозвать все токены этой учётки на всех устройствах">Выйти на всех устройствах</button>
+          {account.theme && account.onTheme && (
+            <div className="menu-theme">
+              <span id="menu-theme-label">Тема</span>
+              <div className="seg" role="radiogroup" aria-labelledby="menu-theme-label">
+                {(['system', 'light', 'dark'] as const).map((t) => (
+                  <button key={t} role="radio" aria-checked={account.theme === t}
+                    onClick={() => account.onTheme!(t)}>{t === 'system' ? 'Авто' : THEME_RU[t]}</button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -55,7 +55,7 @@ export const DRIVER_STATUS_RU = { OFFLINE: 'Не на линии', FREE: 'На �
 
 /** Короткий заголовок статуса для карточки поездки пассажира. */
 export const PASSENGER_HEADLINE: Record<OrderStatus, { title: string; hint: string; icon: 'search' | 'hand' | 'car' | 'pin' | 'route' | 'check' | 'x' }> = {
-  SEARCHING: { title: 'Ищем водителя', hint: 'Диспетчер подбирает машину каждые 5 секунд', icon: 'search' },
+  SEARCHING: { title: 'Ищем водителя', hint: 'Подбор идёт автоматически каждые 5 секунд', icon: 'search' },
   DRIVER_ASSIGNED: { title: 'Водитель найден', hint: 'Ждём, пока водитель подтвердит заказ', icon: 'hand' },
   DRIVER_EN_ROUTE: { title: 'Водитель едет к вам', hint: 'Машина на карте — следите за ней', icon: 'car' },
   DRIVER_ARRIVED: { title: 'Машина на месте', hint: 'Выходите — вас ждут', icon: 'pin' },

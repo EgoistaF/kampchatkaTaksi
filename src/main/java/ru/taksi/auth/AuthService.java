@@ -35,12 +35,13 @@ public class AuthService {
     private final LoginThrottle throttle;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final SharedDemoAccounts sharedDemo;
     /** Хэш для сверки, когда учётки нет: время ответа не выдаёт, зарегистрирован ли телефон. */
     private final String dummyHash;
 
     public AuthService(AccountRepository accounts, PassengerRepository passengers, PasswordEncoder encoder,
                        JwtTokens tokens, LoginThrottle throttle, PlatformTransactionManager txManager,
-                       Clock clock) {
+                       Clock clock, SharedDemoAccounts sharedDemo) {
         this.accounts = accounts;
         this.passengers = passengers;
         this.encoder = encoder;
@@ -48,6 +49,7 @@ public class AuthService {
         this.throttle = throttle;
         this.tx = new TransactionTemplate(txManager);
         this.clock = clock;
+        this.sharedDemo = sharedDemo;
         this.dummyHash = encoder.encode("dummy-password-for-timing");
     }
 
@@ -101,6 +103,10 @@ public class AuthService {
     public TokenResponse changePassword(AuthenticatedAccount me, ChangePasswordRequest request) {
         requireBcryptLength(request.newPassword());
         Account account = accounts.findById(me.accountId()).orElseThrow(AuthService::accountGone);
+        if (sharedDemo.isShared(account.getLogin())) {   // до проверки пароля: попытка не тратит лимит
+            throw new DomainException(HttpStatus.FORBIDDEN, "DEMO_ACCOUNT_LOCKED",
+                    "У демо-учётки пароль общий для стенда и не меняется");
+        }
         boolean currentTooLong = request.currentPassword().getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_BYTES;
         boolean ok = throttle.attempt(account.getLogin(),
                 () -> !currentTooLong && encoder.matches(request.currentPassword(), account.getPasswordHash()));

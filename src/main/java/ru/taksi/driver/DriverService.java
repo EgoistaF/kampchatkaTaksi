@@ -87,11 +87,20 @@ public class DriverService {
         return new DomainException(HttpStatus.UNAUTHORIZED, "UNKNOWN_DRIVER", "Водитель не найден");
     }
 
+    /**
+     * car — машина водителя в той же форме, что у пассажира в заказе ({model, color, plate}); null, если не указана.
+     * Поле добавлено в конец: прежние клиенты его просто не читают.
+     */
     public record DriverResponse(Long id, String name, String city, String tariff, DriverStatus status,
-                                 Double lat, Double lon) {
+                                 Double lat, Double lon, CarInfo car) {
         static DriverResponse of(Driver d) {
+            CarInfo car = d.getCarModel() == null && d.getCarPlate() == null ? null
+                    : new CarInfo(d.getCarModel(), d.getCarColor(), d.getCarPlate());
             return new DriverResponse(d.getId(), d.getFullName(), d.getCityCode(), d.getTariffCode(),
-                    d.getStatus(), d.getLat(), d.getLon());
+                    d.getStatus(), d.getLat(), d.getLon(), car);
         }
+    }
+
+    public record CarInfo(String model, String color, String plate) {
     }
 }

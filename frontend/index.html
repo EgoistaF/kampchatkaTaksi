@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#23215b" />
+    <!-- тема до первой отрисовки, чтобы не мигала светлая; та же логика — в src/theme.ts -->
+    <script>
+      try {
+        var t = localStorage.getItem('taksi.theme');
+        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
     <!-- Шрифты «Полярной ночи»: Unbounded — суммы и заголовки, Inter — текст, JetBrains Mono — формулы. Все с кириллицей. -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
